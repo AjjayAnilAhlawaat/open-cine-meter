@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Open Cine Meter — Colour Temperature &amp; Cinema ND Meter</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b0d11;
+      --surface: #161920;
+      --hairline: #282c36;
+      --text: #f3f4f7;
+      --muted: #9aa1b0;
+      --accent: #f4b266;
+      --cool: #56b4ff;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: radial-gradient(circle at top center, #181c24 0%, var(--bg) 55%);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      line-height: 1.6;
+      padding: 40px 20px;
+    }
+    main {
+      max-width: 740px;
+      margin: 0 auto;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--hairline);
+      border-radius: 16px;
+      padding: 28px;
+      margin-bottom: 20px;
+    }
+    .spectrum {
+      height: 4px;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #ff9433 0%, #fff7eb 52%, #56b4ff 100%);
+      margin: 18px 0 22px;
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: 2rem;
+      letter-spacing: -0.02em;
+    }
+    h2 {
+      margin: 0 0 12px;
+      font-size: 1.15rem;
+    }
+    p {
+      color: var(--muted);
+      margin: 0 0 14px;
+    }
+    ul {
+      margin: 0;
+      padding-left: 20px;
+      color: var(--muted);
+    }
+    li { margin-bottom: 8px; }
+    strong { color: var(--text); }
+    .links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-top: 18px;
+    }
+    a.btn {
+      display: inline-block;
+      padding: 10px 16px;
+      border-radius: 10px;
+      border: 1px solid var(--hairline);
+      background: #1f2430;
+      color: var(--text);
+      text-decoration: none;
+      font-size: 0.95rem;
+      font-weight: 500;
+    }
+    a.btn.primary {
+      background: var(--text);
+      color: var(--bg);
+      border-color: var(--text);
+    }
+    footer {
+      color: var(--muted);
+      font-size: 0.85rem;
+      text-align: center;
+      margin-top: 28px;
+    }
+    footer a { color: var(--cool); text-decoration: none; }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="card">
+      <h1>Open Cine Meter</h1>
+      <p>Open-source (MIT) filmmaking colour temperature (Kelvin / Duv tint) and cinema ND exposure meter for iOS &amp; Android.</p>
+      <div class="spectrum"></div>
+      <div class="links">
+        <a class="btn primary" href="https://github.com/AjjayAnilAhlawaat/open-cine-meter">GitHub Repository</a>
+        <a class="btn" href="./privacy.html">Privacy Policy</a>
+        <a class="btn" href="https://github.com/AjjayAnilAhlawaat/open-cine-meter/issues">Support &amp; Bug Reports</a>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Key Capabilities</h2>
+      <ul>
+        <li><strong>Live Kelvin &amp; Tint:</strong> Correlated colour temperature (<code>2,000K–7,000K</code>) and green/magenta shift (<code>G+5</code> to <code>M-5</code>) directly from native iOS AVFoundation and Android Camera2 DNG sensor metadata.</li>
+        <li><strong>Cinema ND &amp; Exposure Triangle:</strong> Instant ND filter stops and optical density (<code>0.3/stop</code>) matched to tappable FPS, ISO, T-Stop, and Shutter Angle settings.</li>
+        <li><strong>Spot Metering &amp; Multi-Lens Zoom:</strong> Tap anywhere on the frame to spot meter, or cycle optical lenses cleanly.</li>
+        <li><strong>Hold, Quick Compare &amp; Offline History:</strong> Freeze readings, compare live lights against a locked reference, and store snapshots with notes locally on device.</li>
+        <li><strong>Per-Lens Calibration &amp; Match Camera:</strong> Calibrate each physical phone lens individually against a reference camera or known Kelvin source.</li>
+      </ul>
+    </div>
+
+    <footer>
+      MIT License &middot; <a href="./privacy.html">Privacy Policy</a> &middot; <a href="https://github.com/AjjayAnilAhlawaat/open-cine-meter/issues">Support</a>
+    </footer>
+  </main>
+</body>
+</html>

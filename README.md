@@ -66,6 +66,11 @@ flutter build apk --debug
 
 Pull requests are welcome! Please run `flutter analyze` and `flutter test` before opening a PR.
 
+## Documentation & App Store Publishing
+
+- **Privacy Policy**: [PRIVACY.md](PRIVACY.md) (`100%` offline, zero data collection)
+- **App Store, Google Play & Samsung Galaxy Store Guide**: [STORE_PUBLISHING_GUIDE.md](STORE_PUBLISHING_GUIDE.md)
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
