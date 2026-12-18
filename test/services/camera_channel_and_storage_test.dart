@@ -117,6 +117,57 @@ void main() {
       expect(empty!.kelvin, 5600.0);
       expect(empty.source, SensorSource.simulatorDemo);
     });
+
+    test('applies postRawBoost to EV100 and parses physical lens, AE state, and gains', () {
+      final base = channel.parseTelemetryEvent(<String, dynamic>{
+        'source': 'androidCamera2',
+        'rGain': 1.85,
+        'gEvenGain': 1.0,
+        'gOddGain': 1.02,
+        'bGain': 1.65,
+        'aperture': 1.7,
+        'exposureSeconds': 0.01,
+        'iso': 100.0,
+        'postRawBoost': 100,
+        'physicalCameraId': 'cam0/phys2',
+        'aeState': 'CONVERGED',
+      })!;
+
+      final boosted = channel.parseTelemetryEvent(<String, dynamic>{
+        'source': 'androidCamera2',
+        'rGain': 1.85,
+        'gEvenGain': 1.0,
+        'gOddGain': 1.02,
+        'bGain': 1.65,
+        'aperture': 1.7,
+        'exposureSeconds': 0.01,
+        'iso': 100.0,
+        'postRawBoost': 200,
+      })!;
+
+      final invalidBoost = channel.parseTelemetryEvent(<String, dynamic>{
+        'source': 'androidCamera2',
+        'rGain': 1.85,
+        'gEvenGain': 1.0,
+        'gOddGain': 1.02,
+        'bGain': 1.65,
+        'aperture': 1.7,
+        'exposureSeconds': 0.01,
+        'iso': 100.0,
+        'postRawBoost': 0,
+      })!;
+
+      expect(boosted.postRawBoost, 200);
+      expect(boosted.ev100, closeTo(base.ev100 - 1.0, 0.001));
+      expect(invalidBoost.postRawBoost, 100);
+      expect(invalidBoost.ev100, closeTo(base.ev100, 0.001));
+
+      expect(base.physicalCameraId, 'cam0/phys2');
+      expect(base.aeState, 'CONVERGED');
+      expect(base.rGain, closeTo(1.85, 0.001));
+      expect(base.gGain, closeTo(1.01, 0.001));
+      expect(base.bGain, closeTo(1.65, 0.001));
+    });
   });
 
   group('StorageService & CalibrationSettings', () {
@@ -271,6 +322,78 @@ void main() {
       expect(clampedLow.kelvinOffset, -1000);
       expect(clampedLow.tintOffset, -2.5);
       expect(clampedLow.evOffset, -3.0);
+    });
+
+    test('round-trips ShotReading diagnostic fields and preserves legacy JSON compatibility', () async {
+      final tempDir = Directory.systemTemp.createTempSync('open_cine_meter_diag_');
+      addTearDown(() {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+
+      const richShot = ShotReading(
+        id: 'diag-1',
+        capturedAtIso: '2026-12-18T14:45:00.000Z',
+        kelvin: 4850.0,
+        tintScale: 0.1,
+        duv: 0.0004,
+        ev100: 6.47,
+        ndLabel: 'ND 3 (0.9)',
+        fps: 23.98,
+        iso: 800,
+        tStop: 1.4,
+        shutterAngleDeg: 180.0,
+        zoomFactor: 1.0,
+        cameraFacing: 'back',
+        sensorAperture: 1.7,
+        sensorExposureSeconds: 1.0 / 120.0,
+        sensorIso: 400.0,
+        postRawBoost: 100,
+        exposureTargetOffset: 0.0,
+        physicalCameraId: 'cam0/phys2',
+        rawEv100: 6.47,
+        sensorSource: 'androidCamera2',
+      );
+
+      final storage = StorageService(channel: _StubPathChannel(tempDir.path));
+      await storage.saveHistory(<ShotReading>[richShot]);
+
+      final loadedRich = await storage.loadAll();
+      expect(loadedRich.history, hasLength(1));
+      final loaded = loadedRich.history.first;
+      expect(loaded.sensorAperture, closeTo(1.7, 0.001));
+      expect(loaded.sensorExposureSeconds, closeTo(1.0 / 120.0, 1e-5));
+      expect(loaded.sensorIso, closeTo(400.0, 0.001));
+      expect(loaded.postRawBoost, 100);
+      expect(loaded.exposureTargetOffset, closeTo(0.0, 0.001));
+      expect(loaded.physicalCameraId, 'cam0/phys2');
+      expect(loaded.rawEv100, closeTo(6.47, 0.001));
+      expect(loaded.sensorSource, 'androidCamera2');
+
+      // Legacy JSON without diagnostic fields deserialises cleanly with nulls.
+      File('${tempDir.path}/shot_history.json').writeAsStringSync(jsonEncode([
+        {
+          'id': 'legacy-only',
+          'capturedAtIso': '2026-12-18T13:10:00.000Z',
+          'kelvin': 4600.0,
+          'tintScale': -0.2,
+          'duv': -0.0008,
+          'ev100': 6.5,
+          'ndLabel': 'ND 3 (0.9)',
+          'fps': 23.98,
+          'iso': 800,
+          'tStop': 1.4,
+          'shutterAngleDeg': 180.0,
+          'zoomFactor': 1.0,
+          'cameraFacing': 'back',
+          'note': '',
+        }
+      ]));
+
+      final loadedLegacy = await storage.loadAll();
+      expect(loadedLegacy.history, hasLength(1));
+      expect(loadedLegacy.history.first.sensorAperture, isNull);
+      expect(loadedLegacy.history.first.physicalCameraId, isNull);
+      expect(loadedLegacy.history.first.postRawBoost, isNull);
     });
   });
 }

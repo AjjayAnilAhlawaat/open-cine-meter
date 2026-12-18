@@ -51,6 +51,12 @@ class RawTelemetryFrame {
     required this.source,
     required this.timestampMs,
     this.exposureTargetOffset = 0.0,
+    this.postRawBoost = 100,
+    this.physicalCameraId,
+    this.aeState,
+    this.rGain,
+    this.gGain,
+    this.bGain,
   });
 
   final double kelvin;
@@ -67,6 +73,12 @@ class RawTelemetryFrame {
   final SensorSource source;
   final int timestampMs;
   final double exposureTargetOffset;
+  final int postRawBoost;
+  final String? physicalCameraId;
+  final String? aeState;
+  final double? rGain;
+  final double? gGain;
+  final double? bGain;
 
   RawTelemetryFrame copyWith({
     double? kelvin,
@@ -83,6 +95,12 @@ class RawTelemetryFrame {
     SensorSource? source,
     int? timestampMs,
     double? exposureTargetOffset,
+    int? postRawBoost,
+    String? physicalCameraId,
+    String? aeState,
+    double? rGain,
+    double? gGain,
+    double? bGain,
   }) {
     return RawTelemetryFrame(
       kelvin: kelvin ?? this.kelvin,
@@ -99,6 +117,12 @@ class RawTelemetryFrame {
       source: source ?? this.source,
       timestampMs: timestampMs ?? this.timestampMs,
       exposureTargetOffset: exposureTargetOffset ?? this.exposureTargetOffset,
+      postRawBoost: postRawBoost ?? this.postRawBoost,
+      physicalCameraId: physicalCameraId ?? this.physicalCameraId,
+      aeState: aeState ?? this.aeState,
+      rGain: rGain ?? this.rGain,
+      gGain: gGain ?? this.gGain,
+      bGain: bGain ?? this.bGain,
     );
   }
 }
@@ -191,6 +215,14 @@ class ShotReading {
     required this.cameraFacing,
     this.note = '',
     this.snapshotPath,
+    this.sensorAperture,
+    this.sensorExposureSeconds,
+    this.sensorIso,
+    this.postRawBoost,
+    this.exposureTargetOffset,
+    this.physicalCameraId,
+    this.rawEv100,
+    this.sensorSource,
   });
 
   final String id;
@@ -208,6 +240,14 @@ class ShotReading {
   final String cameraFacing;
   final String note;
   final String? snapshotPath;
+  final double? sensorAperture;
+  final double? sensorExposureSeconds;
+  final double? sensorIso;
+  final int? postRawBoost;
+  final double? exposureTargetOffset;
+  final String? physicalCameraId;
+  final double? rawEv100;
+  final String? sensorSource;
 
   ShotReading copyWith({
     String? note,
@@ -229,6 +269,14 @@ class ShotReading {
       cameraFacing: cameraFacing,
       note: note ?? this.note,
       snapshotPath: snapshotPath ?? this.snapshotPath,
+      sensorAperture: sensorAperture,
+      sensorExposureSeconds: sensorExposureSeconds,
+      sensorIso: sensorIso,
+      postRawBoost: postRawBoost,
+      exposureTargetOffset: exposureTargetOffset,
+      physicalCameraId: physicalCameraId,
+      rawEv100: rawEv100,
+      sensorSource: sensorSource,
     );
   }
 
@@ -248,6 +296,16 @@ class ShotReading {
         'cameraFacing': cameraFacing,
         'note': note,
         'snapshotPath': snapshotPath,
+        if (sensorAperture != null) 'sensorAperture': sensorAperture,
+        if (sensorExposureSeconds != null)
+          'sensorExposureSeconds': sensorExposureSeconds,
+        if (sensorIso != null) 'sensorIso': sensorIso,
+        if (postRawBoost != null) 'postRawBoost': postRawBoost,
+        if (exposureTargetOffset != null)
+          'exposureTargetOffset': exposureTargetOffset,
+        if (physicalCameraId != null) 'physicalCameraId': physicalCameraId,
+        if (rawEv100 != null) 'rawEv100': rawEv100,
+        if (sensorSource != null) 'sensorSource': sensorSource,
       };
 
   String toPrettyJson() => const JsonEncoder.withIndent('  ').convert(toJson());
@@ -269,6 +327,16 @@ class ShotReading {
       cameraFacing: json['cameraFacing'] as String? ?? 'back',
       note: json['note'] as String? ?? '',
       snapshotPath: json['snapshotPath'] as String?,
+      sensorAperture: (json['sensorAperture'] as num?)?.toDouble(),
+      sensorExposureSeconds:
+          (json['sensorExposureSeconds'] as num?)?.toDouble(),
+      sensorIso: (json['sensorIso'] as num?)?.toDouble(),
+      postRawBoost: (json['postRawBoost'] as num?)?.toInt(),
+      exposureTargetOffset:
+          (json['exposureTargetOffset'] as num?)?.toDouble(),
+      physicalCameraId: json['physicalCameraId'] as String?,
+      rawEv100: (json['rawEv100'] as num?)?.toDouble(),
+      sensorSource: json['sensorSource'] as String?,
     );
   }
 }

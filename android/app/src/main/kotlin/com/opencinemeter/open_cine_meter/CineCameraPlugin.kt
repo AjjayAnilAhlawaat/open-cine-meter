@@ -29,6 +29,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.provider.Settings
+import android.util.Log
 import android.util.Size
 import android.view.Surface
 import android.view.TextureView
@@ -48,6 +49,7 @@ import io.flutter.plugin.platform.PlatformView
 import io.flutter.plugin.platform.PlatformViewFactory
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
@@ -87,13 +89,21 @@ class CineCameraPlugin :
     private var sensorOrientation: Int = 90
     private var isFrontFacing: Boolean = false
 
+    private data class PhysicalCameraCalibration(
+        val colorMatrix1: List<Double>?,
+        val colorMatrix2: List<Double>?,
+        val calibMatrix1: List<Double>?,
+        val calibMatrix2: List<Double>?,
+        val refIlluminant1: Int?,
+        val refIlluminant2: Int?,
+        val defaultAperture: Double?,
+    )
+
     // Cached DNG calibration metadata for exact CCT/Duv calculation in Dart.
-    private var colorMatrix1: List<Double>? = null
-    private var colorMatrix2: List<Double>? = null
-    private var calibMatrix1: List<Double>? = null
-    private var calibMatrix2: List<Double>? = null
-    private var refIlluminant1: Int? = null
-    private var refIlluminant2: Int? = null
+    private var logicalCalibration: PhysicalCameraCalibration? = null
+    private var physicalCalibrations: Map<String, PhysicalCameraCalibration> = emptyMap()
+    @Volatile private var lastDiagnosticLog: String = ""
+    @Volatile private var pendingDiagnosticLogs: Int = 0
 
     private var currentFacing: String = "back"
     private var currentZoom: Double = 1.0
@@ -180,6 +190,7 @@ class CineCameraPlugin :
             "setZoom" -> {
                 val requested = call.argument<Number>("zoomFactor")?.toDouble() ?: 1.0
                 currentZoom = requested.coerceIn(minZoom, maxZoom)
+                pendingDiagnosticLogs = 2
                 backgroundHandler?.post { applyRepeatingRequest() }
                 result.success(currentZoom)
             }
@@ -343,6 +354,34 @@ class CineCameraPlugin :
         return values
     }
 
+    private fun extractCalibration(chars: CameraCharacteristics): PhysicalCameraCalibration {
+        return PhysicalCameraCalibration(
+            colorMatrix1 = extractColorMatrix(chars.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1)),
+            colorMatrix2 = extractColorMatrix(chars.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM2)),
+            calibMatrix1 = extractColorMatrix(chars.get(CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM1)),
+            calibMatrix2 = extractColorMatrix(chars.get(CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM2)),
+            refIlluminant1 = chars.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT1),
+            refIlluminant2 = chars.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT2)
+                ?.toInt()
+                ?.and(0xFF),
+            defaultAperture = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES)
+                ?.firstOrNull()
+                ?.toDouble(),
+        )
+    }
+
+    private fun aeStateName(state: Int?): String {
+        return when (state) {
+            CaptureResult.CONTROL_AE_STATE_INACTIVE -> "INACTIVE"
+            CaptureResult.CONTROL_AE_STATE_SEARCHING -> "SEARCHING"
+            CaptureResult.CONTROL_AE_STATE_CONVERGED -> "CONVERGED"
+            CaptureResult.CONTROL_AE_STATE_LOCKED -> "LOCKED"
+            CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED -> "FLASH_REQ"
+            CaptureResult.CONTROL_AE_STATE_PRECAPTURE -> "PRECAPTURE"
+            else -> "UNKNOWN"
+        }
+    }
+
     @SuppressLint("MissingPermission")
     private fun openCamera(facing: String, result: MethodChannel.Result) {
         startBackgroundThread()
@@ -372,12 +411,19 @@ class CineCameraPlugin :
         isFrontFacing = chars.get(CameraCharacteristics.LENS_FACING) ==
             CameraCharacteristics.LENS_FACING_FRONT
 
-        colorMatrix1 = extractColorMatrix(chars.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1))
-        colorMatrix2 = extractColorMatrix(chars.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM2))
-        calibMatrix1 = extractColorMatrix(chars.get(CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM1))
-        calibMatrix2 = extractColorMatrix(chars.get(CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM2))
-        refIlluminant1 = chars.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT1)
-        refIlluminant2 = chars.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT2)?.toInt()?.and(0xFF)
+        logicalCalibration = extractCalibration(chars)
+        val physMap = mutableMapOf<String, PhysicalCameraCalibration>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            for (physId in chars.physicalCameraIds) {
+                try {
+                    val physChars = manager.getCameraCharacteristics(physId)
+                    physMap[physId] = extractCalibration(physChars)
+                } catch (_: Exception) {
+                }
+            }
+        }
+        physicalCalibrations = physMap
+        pendingDiagnosticLogs = 3
 
         configureZoomMetadata(chars)
 
@@ -688,20 +734,43 @@ class CineCameraPlugin :
             val sink = eventSink ?: return
             val chars = activeCharacteristics
 
+            val activePhysicalId: String? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)
+            } else {
+                null
+            }
+            val activeCal = activePhysicalId?.let { physicalCalibrations[it] } ?: logicalCalibration
+            val dngCal = if (activeCal?.colorMatrix1 != null) activeCal else logicalCalibration
+
             val aperture = result.get(CaptureResult.LENS_APERTURE)?.toDouble()
-                ?: chars?.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES)
-                    ?.firstOrNull()?.toDouble()
+                ?: activeCal?.defaultAperture
+                ?: logicalCalibration?.defaultAperture
                 ?: 1.8
 
             val exposureNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 16_666_667L
             val exposureSeconds = max(1e-6, exposureNs / 1_000_000_000.0)
             val iso = (result.get(CaptureResult.SENSOR_SENSITIVITY) ?: 100).toDouble()
+            val postRawBoost = result.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST) ?: 100
+            val aeState = aeStateName(result.get(CaptureResult.CONTROL_AE_STATE))
+            val compIdx = result.get(CaptureResult.CONTROL_AE_EXPOSURE_COMPENSATION) ?: 0
+            val compStep = chars?.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toDouble()
+                ?: 0.0
+            val exposureCompEv = compIdx * compStep
+            val activeCameraLabel = if (activePhysicalId != null) {
+                "cam$activeCameraId/phys$activePhysicalId"
+            } else {
+                "cam${activeCameraId ?: "?"}"
+            }
 
             val gains = result.get(CaptureResult.COLOR_CORRECTION_GAINS)
             val payload = mutableMapOf<String, Any>(
                 "aperture" to aperture,
                 "exposureSeconds" to exposureSeconds,
                 "iso" to iso,
+                "postRawBoost" to postRawBoost,
+                "physicalCameraId" to activeCameraLabel,
+                "aeState" to aeState,
+                "exposureCompEv" to exposureCompEv,
                 "zoomFactor" to currentZoom,
                 "minZoom" to minZoom,
                 "maxZoom" to maxZoom,
@@ -716,12 +785,12 @@ class CineCameraPlugin :
                 payload["gOddGain"] = gains.greenOdd.toDouble()
                 payload["bGain"] = gains.blue.toDouble()
 
-                colorMatrix1?.let { payload["colorMatrix1"] = it }
-                colorMatrix2?.let { payload["colorMatrix2"] = it }
-                calibMatrix1?.let { payload["calibrationMatrix1"] = it }
-                calibMatrix2?.let { payload["calibrationMatrix2"] = it }
-                refIlluminant1?.let { payload["refIlluminant1"] = it }
-                refIlluminant2?.let { payload["refIlluminant2"] = it }
+                dngCal?.colorMatrix1?.let { payload["colorMatrix1"] = it }
+                dngCal?.colorMatrix2?.let { payload["colorMatrix2"] = it }
+                dngCal?.calibMatrix1?.let { payload["calibrationMatrix1"] = it }
+                dngCal?.calibMatrix2?.let { payload["calibrationMatrix2"] = it }
+                dngCal?.refIlluminant1?.let { payload["refIlluminant1"] = it }
+                dngCal?.refIlluminant2?.let { payload["refIlluminant2"] = it }
 
                 extractColorMatrix(result.get(CaptureResult.COLOR_CORRECTION_TRANSFORM))?.let {
                     payload["colorTransform"] = it
@@ -732,6 +801,32 @@ class CineCameraPlugin :
                 payload["linR"] = rgb.first
                 payload["linG"] = rgb.second
                 payload["linB"] = rgb.third
+            }
+
+            val diagLine = String.format(
+                Locale.US,
+                "cam=%s zoom=%.2f f=%.2f expNs=%d (1/%.0fs) iso=%.0f boost=%d ae=%s compEv=%.2f gains=[%.2f,%.2f,%.2f,%.2f] hasDng=%b",
+                activeCameraLabel,
+                currentZoom,
+                aperture,
+                exposureNs,
+                1.0 / exposureSeconds,
+                iso,
+                postRawBoost,
+                aeState,
+                exposureCompEv,
+                gains?.red?.toDouble() ?: 0.0,
+                gains?.greenEven?.toDouble() ?: 0.0,
+                gains?.greenOdd?.toDouble() ?: 0.0,
+                gains?.blue?.toDouble() ?: 0.0,
+                dngCal?.colorMatrix1 != null
+            )
+            lastDiagnosticLog = diagLine
+            if (pendingDiagnosticLogs > 0 &&
+                (aeState == "CONVERGED" || aeState == "LOCKED" || pendingDiagnosticLogs == 3)
+            ) {
+                pendingDiagnosticLogs -= 1
+                Log.i("OpenCineMeter", diagLine)
             }
 
             mainHandler.post {
@@ -797,6 +892,9 @@ class CineCameraPlugin :
     }
 
     private fun captureSnapshotToDisk(): String? {
+        if (lastDiagnosticLog.isNotEmpty()) {
+            Log.i("OpenCineMeter", "SNAPSHOT $lastDiagnosticLog")
+        }
         val textureView = activeTextureView ?: return null
         val bmp = textureView.bitmap ?: return null
         val maxDim = max(bmp.width, bmp.height)

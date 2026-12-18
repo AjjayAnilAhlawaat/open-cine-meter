@@ -588,7 +588,18 @@ final class CineCameraPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, AVC
     )
     let tempAndTint = activeDev.temperatureAndTintValues(for: clampedGains)
 
-    let aperture = Double(activeDev.lensAperture)
+    let physicalCameraId: String
+    var aperture = Double(activeDev.lensAperture)
+    if #available(iOS 15.0, *), let constituent = activeDev.activePrimaryConstituent {
+      physicalCameraId = constituent.localizedName
+      let constituentAperture = Double(constituent.lensAperture)
+      if constituentAperture > 0.5 {
+        aperture = constituentAperture
+      }
+    } else {
+      physicalCameraId = activeDev.localizedName
+    }
+
     let exposureSeconds = max(1e-6, CMTimeGetSeconds(activeDev.exposureDuration))
     let iso = Double(activeDev.iso)
     let exposureTargetOffset = Double(activeDev.exposureTargetOffset)
@@ -600,6 +611,8 @@ final class CineCameraPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, AVC
       "aperture": aperture,
       "exposureSeconds": exposureSeconds,
       "iso": iso,
+      "postRawBoost": 100,
+      "physicalCameraId": physicalCameraId,
       "exposureTargetOffset": exposureTargetOffset,
       "zoomFactor": uiZoom,
       "minZoom": minZ,

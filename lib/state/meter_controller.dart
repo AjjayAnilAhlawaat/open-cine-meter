@@ -356,6 +356,14 @@ class MeterController extends ChangeNotifier {
       cameraFacing: _facing.wire,
       note: note,
       snapshotPath: snapshotPath,
+      sensorAperture: _latestRaw.aperture,
+      sensorExposureSeconds: _latestRaw.exposureSeconds,
+      sensorIso: _latestRaw.sensorIso,
+      postRawBoost: _latestRaw.postRawBoost,
+      exposureTargetOffset: _latestRaw.exposureTargetOffset,
+      physicalCameraId: _latestRaw.physicalCameraId,
+      rawEv100: _latestRaw.ev100,
+      sensorSource: _latestRaw.source.name,
     );
 
     _history = <ShotReading>[reading, ..._history];

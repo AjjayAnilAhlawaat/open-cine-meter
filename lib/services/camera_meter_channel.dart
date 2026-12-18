@@ -216,12 +216,24 @@ class CameraMeterChannel {
 
     final exposureTargetOffset =
         (map['exposureTargetOffset'] as num?)?.toDouble() ?? 0.0;
+    final rawBoost = (map['postRawBoost'] as num?)?.toInt() ?? 100;
+    final postRawBoost = rawBoost > 0 ? rawBoost : 100;
+    final effectiveIso = sensorIso * (postRawBoost / 100.0);
+    final physicalCameraId = map['physicalCameraId'] as String?;
+    final aeState = map['aeState'] as String?;
+    final rGain = (map['rGain'] as num?)?.toDouble();
+    final bGain = (map['bGain'] as num?)?.toDouble();
+    final gEven = (map['gEvenGain'] as num?)?.toDouble();
+    final gOdd = (map['gOddGain'] as num?)?.toDouble();
+    final double? gGain = (gEven != null && gOdd != null)
+        ? (gEven + gOdd) * 0.5
+        : (gEven ?? gOdd);
 
     final ev100 = (map['ev100'] as num?)?.toDouble() ??
         (NdCalculator.computeEv100(
               apertureFNumber: aperture,
               exposureSeconds: exposureSeconds,
-              iso: sensorIso,
+              iso: effectiveIso,
             ) +
             exposureTargetOffset);
 
@@ -291,6 +303,12 @@ class CameraMeterChannel {
       source: source,
       timestampMs: timestampMs,
       exposureTargetOffset: exposureTargetOffset,
+      postRawBoost: postRawBoost,
+      physicalCameraId: physicalCameraId,
+      aeState: aeState,
+      rGain: rGain,
+      gGain: gGain,
+      bGain: bGain,
     );
   }
 

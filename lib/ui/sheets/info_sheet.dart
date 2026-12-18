@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:open_cine_meter/core/models/meter_models.dart';
 import 'package:open_cine_meter/state/meter_controller.dart';
 import 'package:open_cine_meter/theme/cine_tokens.dart';
 
@@ -32,6 +33,9 @@ class _InfoSheetBody extends StatelessWidget {
         final raw = controller.latestRaw;
         final shutterDenom =
             raw.exposureSeconds > 0 ? (1.0 / raw.exposureSeconds).round() : 60;
+        final shutterText = raw.exposureSeconds >= 0.5
+            ? '${raw.exposureSeconds.toStringAsFixed(2)}s'
+            : '1/${shutterDenom}s';
 
         return SafeArea(
           top: false,
@@ -75,16 +79,31 @@ class _InfoSheetBody extends StatelessWidget {
                     children: [
                       _DiagRow('Sensor Source', raw.source.displayName),
                       _DiagRow('Device', controller.deviceModel),
+                      if (raw.physicalCameraId != null &&
+                          raw.physicalCameraId!.isNotEmpty)
+                        _DiagRow('Physical Lens', raw.physicalCameraId!),
                       _DiagRow('Raw EV100', raw.ev100.toStringAsFixed(2)),
                       _DiagRow(
                         'Lens / Shutter',
-                        'f/${raw.aperture.toStringAsFixed(1)}  •  1/${shutterDenom}s  •  ISO ${raw.sensorIso.round()}',
+                        'f/${raw.aperture.toStringAsFixed(1)}  •  $shutterText  •  ISO ${raw.sensorIso.round()}',
                       ),
+                      if (raw.source == SensorSource.androidCamera2 ||
+                          raw.postRawBoost != 100)
+                        _DiagRow('Post-RAW Boost', '${raw.postRawBoost}%'),
+                      if (raw.aeState != null && raw.aeState!.isNotEmpty)
+                        _DiagRow('AE State', raw.aeState!),
                       _DiagRow(
                         'AE Offset',
                         '${raw.exposureTargetOffset >= 0 ? '+' : ''}${raw.exposureTargetOffset.toStringAsFixed(2)} EV',
                       ),
                       _DiagRow('Duv', raw.duv.toStringAsFixed(4)),
+                      if (raw.rGain != null &&
+                          raw.gGain != null &&
+                          raw.bGain != null)
+                        _DiagRow(
+                          'AWB Gains',
+                          'R ${raw.rGain!.toStringAsFixed(2)}  G ${raw.gGain!.toStringAsFixed(2)}  B ${raw.bGain!.toStringAsFixed(2)}',
+                        ),
                       _DiagRow('Optical Zoom', controller.formattedZoom),
                     ],
                   ),
