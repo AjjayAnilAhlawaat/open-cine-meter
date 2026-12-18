@@ -377,7 +377,7 @@ class CineCameraPlugin :
         calibMatrix1 = extractColorMatrix(chars.get(CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM1))
         calibMatrix2 = extractColorMatrix(chars.get(CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM2))
         refIlluminant1 = chars.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT1)
-        refIlluminant2 = chars.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT2)
+        refIlluminant2 = chars.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT2)?.toInt()?.and(0xFF)
 
         configureZoomMetadata(chars)
 
