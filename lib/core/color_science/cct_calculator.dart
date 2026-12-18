@@ -248,6 +248,179 @@ abstract final class CctCalculator {
     return fromLinearRgb(linR, linG, linB);
   }
 
+  /// Computes Kelvin & Tint from Android Camera2 AWB gains using the sensor's
+  /// official DNG ColorMatrix1/2 + CalibrationMatrix1/2 (Adobe DNG Section 6
+  /// iterative mired interpolation), falling back to [fromCamera2Gains] if
+  /// matrices are unavailable or singular.
+  static ColorTemperatureReading fromCamera2DngGains({
+    required double rGain,
+    required double gEvenGain,
+    required double gOddGain,
+    required double bGain,
+    List<double>? colorMatrix1,
+    List<double>? colorMatrix2,
+    List<double>? calibrationMatrix1,
+    List<double>? calibrationMatrix2,
+    int? refIlluminant1,
+    int? refIlluminant2,
+  }) {
+    final safeR = (rGain.isFinite && rGain > 0.05) ? rGain : 1.0;
+    final gAvg = (gEvenGain + gOddGain) * 0.5;
+    final safeG = (gAvg.isFinite && gAvg > 0.05) ? gAvg : 1.0;
+    final safeB = (bGain.isFinite && bGain > 0.05) ? bGain : 1.0;
+
+    final invR = 1.0 / safeR;
+    final invG = 1.0 / safeG;
+    final invB = 1.0 / safeB;
+    final peak = math.max(invR, math.max(invG, invB));
+    final neutral = <double>[invR / peak, invG / peak, invB / peak];
+
+    final m1 = _effectiveDngMatrix(colorMatrix1, calibrationMatrix1);
+    final m2 = _effectiveDngMatrix(colorMatrix2, calibrationMatrix2);
+
+    if (m1 == null) {
+      return fromCamera2Gains(
+        rGain: rGain,
+        gEvenGain: gEvenGain,
+        gOddGain: gOddGain,
+        bGain: bGain,
+      );
+    }
+
+    final t1 = _illuminantKelvin(refIlluminant1, defaultKelvin: 2856.0);
+    final t2 = _illuminantKelvin(refIlluminant2, defaultKelvin: 6504.0);
+
+    if (m2 == null || (t1 - t2).abs() < 50.0) {
+      final invM1 = _invert3x3(m1);
+      if (invM1 == null) {
+        return fromCamera2Gains(
+          rGain: rGain,
+          gEvenGain: gEvenGain,
+          gOddGain: gOddGain,
+          bGain: bGain,
+        );
+      }
+      return _xyzVecToCct(_mulMatVec(invM1, neutral));
+    }
+
+    final mired1 = 1e6 / t1;
+    final mired2 = 1e6 / t2;
+    var currentT = 5000.0;
+    var reading = const ColorTemperatureReading(
+      kelvin: 5000.0,
+      duv: 0.0,
+      tintScale: 0.0,
+    );
+
+    for (var iter = 0; iter < 6; iter++) {
+      final miredCurr = 1e6 / currentT.clamp(minKelvin, maxKelvin);
+      final w = ((miredCurr - mired2) / (mired1 - mired2)).clamp(0.0, 1.0);
+      final blended = List<double>.generate(
+        9,
+        (i) => w * m1[i] + (1.0 - w) * m2[i],
+        growable: false,
+      );
+      final invM = _invert3x3(blended);
+      if (invM == null) {
+        return fromCamera2Gains(
+          rGain: rGain,
+          gEvenGain: gEvenGain,
+          gOddGain: gOddGain,
+          bGain: bGain,
+        );
+      }
+      reading = _xyzVecToCct(_mulMatVec(invM, neutral));
+      if ((reading.kelvin - currentT).abs() < 1.0) break;
+      currentT = reading.kelvin;
+    }
+
+    return reading;
+  }
+
+  static ColorTemperatureReading _xyzVecToCct(List<double> xyz) {
+    final bigX = xyz[0];
+    final bigY = xyz[1];
+    final bigZ = xyz[2];
+    final denom = bigX + 15.0 * bigY + 3.0 * bigZ;
+    if (denom <= 1e-9 || !denom.isFinite) {
+      return const ColorTemperatureReading(
+        kelvin: 5600.0,
+        duv: 0.0,
+        tintScale: 0.0,
+      );
+    }
+    return fromCie1960Uv((4.0 * bigX) / denom, (6.0 * bigY) / denom);
+  }
+
+  static double _illuminantKelvin(int? code, {required double defaultKelvin}) {
+    return switch (code) {
+      1 => 5500.0, // Daylight
+      2 => 4000.0, // Fluorescent
+      3 => 2856.0, // Tungsten
+      17 => 2856.0, // Standard A
+      18 => 4874.0, // Standard B
+      19 => 6774.0, // Standard C
+      20 => 5503.0, // D55
+      21 => 6504.0, // D65
+      22 => 7504.0, // D75
+      23 => 5003.0, // D50
+      _ => defaultKelvin,
+    };
+  }
+
+  static List<double>? _effectiveDngMatrix(
+    List<double>? colorMatrix,
+    List<double>? calibrationMatrix,
+  ) {
+    if (colorMatrix == null || colorMatrix.length != 9) return null;
+    if (calibrationMatrix != null && calibrationMatrix.length == 9) {
+      return _mul3x3(calibrationMatrix, colorMatrix);
+    }
+    return colorMatrix;
+  }
+
+  static List<double> _mul3x3(List<double> a, List<double> b) {
+    return <double>[
+      a[0] * b[0] + a[1] * b[3] + a[2] * b[6],
+      a[0] * b[1] + a[1] * b[4] + a[2] * b[7],
+      a[0] * b[2] + a[1] * b[5] + a[2] * b[8],
+      a[3] * b[0] + a[4] * b[3] + a[5] * b[6],
+      a[3] * b[1] + a[4] * b[4] + a[5] * b[7],
+      a[3] * b[2] + a[4] * b[5] + a[5] * b[8],
+      a[6] * b[0] + a[7] * b[3] + a[8] * b[6],
+      a[6] * b[1] + a[7] * b[4] + a[8] * b[7],
+      a[6] * b[2] + a[7] * b[5] + a[8] * b[8],
+    ];
+  }
+
+  static List<double> _mulMatVec(List<double> m, List<double> v) {
+    return <double>[
+      m[0] * v[0] + m[1] * v[1] + m[2] * v[2],
+      m[3] * v[0] + m[4] * v[1] + m[5] * v[2],
+      m[6] * v[0] + m[7] * v[1] + m[8] * v[2],
+    ];
+  }
+
+  static List<double>? _invert3x3(List<double> m) {
+    final c00 = m[4] * m[8] - m[5] * m[7];
+    final c01 = m[5] * m[6] - m[3] * m[8];
+    final c02 = m[3] * m[7] - m[4] * m[6];
+    final det = m[0] * c00 + m[1] * c01 + m[2] * c02;
+    if (!det.isFinite || det.abs() < 1e-9) return null;
+    final invDet = 1.0 / det;
+    return <double>[
+      c00 * invDet,
+      (m[2] * m[7] - m[1] * m[8]) * invDet,
+      (m[1] * m[5] - m[2] * m[4]) * invDet,
+      c01 * invDet,
+      (m[0] * m[8] - m[2] * m[6]) * invDet,
+      (m[2] * m[3] - m[0] * m[5]) * invDet,
+      c02 * invDet,
+      (m[1] * m[6] - m[0] * m[7]) * invDet,
+      (m[0] * m[4] - m[1] * m[3]) * invDet,
+    ];
+  }
+
   /// Converts Apple AVFoundation `temperatureAndTintValues` into our reading.
   /// CRITICAL SIGN CONVENTION:
   /// AVFoundation `tint` is positive for Magenta and negative for Green

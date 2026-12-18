@@ -38,7 +38,12 @@ class MeterController extends ChangeNotifier {
   final MeterSmoother _smoother = MeterSmoother();
   final bool _forceDemoMode;
 
+  /// Increments on every live sensor telemetry frame (~15 Hz) so only
+  /// telemetry widgets rebuild instead of the entire viewfinder tree.
+  final ValueNotifier<int> telemetryRevision = ValueNotifier<int>(0);
+
   StreamSubscription<RawTelemetryFrame>? _telemetrySub;
+  bool _pausedFromLive = false;
 
   CameraLifecycleState _lifecycleState = CameraLifecycleState.initializing;
   String? _cameraError;
@@ -79,6 +84,7 @@ class MeterController extends ChangeNotifier {
   String? get cameraError => _cameraError;
   String get deviceModel => _deviceModel;
   bool get isDemoMode => _lifecycleState == CameraLifecycleState.demoMode;
+  bool get spotSupportsAwb => Platform.isAndroid;
   bool get isHeld => _isHeld;
   bool get isComparing => _compareRef != null;
   CompareReference? get compareReference => _compareRef;
@@ -147,6 +153,7 @@ class MeterController extends ChangeNotifier {
     _calibration = persisted.calibration;
     _cinemaSettings = persisted.cinemaSettings;
     _history = persisted.history;
+    await _channel.setKeepScreenOn(_calibration.keepScreenAwake);
 
     if (_forceDemoMode || _calibration.useSimulatorMode) {
       _activateDemoMode();
@@ -154,6 +161,32 @@ class MeterController extends ChangeNotifier {
     }
 
     await _startHardwareCamera();
+  }
+
+  Future<void> handleAppPaused() async {
+    await _channel.setKeepScreenOn(false);
+    if (isDemoMode) {
+      _simulator.stop();
+      return;
+    }
+    if (_lifecycleState == CameraLifecycleState.live) {
+      _pausedFromLive = true;
+      await _telemetrySub?.cancel();
+      _telemetrySub = null;
+      await _channel.stopCamera();
+    }
+  }
+
+  Future<void> handleAppResumed() async {
+    await _channel.setKeepScreenOn(_calibration.keepScreenAwake);
+    if (isDemoMode) {
+      _simulator.start(_onRawFrame);
+      return;
+    }
+    if (_pausedFromLive || _lifecycleState == CameraLifecycleState.permissionDenied) {
+      _pausedFromLive = false;
+      await _startHardwareCamera();
+    }
   }
 
   Future<void> _startHardwareCamera() async {
@@ -215,7 +248,7 @@ class MeterController extends ChangeNotifier {
     _smoothedKelvin = smoothed.kelvin;
     _smoothedTint = smoothed.tintScale;
     _smoothedEv100 = smoothed.ev100;
-    notifyListeners();
+    telemetryRevision.value++;
   }
 
   Future<void> setDemoModeEnabled(bool enabled) async {
@@ -233,6 +266,7 @@ class MeterController extends ChangeNotifier {
     _simulator.selectPreset(preset);
     _smoother.reset();
     _onRawFrame(_simulator.currentFrame());
+    notifyListeners();
   }
 
   Future<void> retryCameraPermission() async {
@@ -458,8 +492,12 @@ class MeterController extends ChangeNotifier {
   }
 
   Future<void> updateCalibration(CalibrationSettings next) async {
+    final wakeChanged = next.keepScreenAwake != _calibration.keepScreenAwake;
     _calibration = next;
     await _storage.saveCalibration(next);
+    if (wakeChanged) {
+      await _channel.setKeepScreenOn(next.keepScreenAwake);
+    }
     notifyListeners();
   }
 
@@ -470,6 +508,7 @@ class MeterController extends ChangeNotifier {
       thirdStopNd: _calibration.thirdStopNd,
       smoothingEnabled: _calibration.smoothingEnabled,
       useSimulatorMode: _calibration.useSimulatorMode,
+      keepScreenAwake: _calibration.keepScreenAwake,
     );
     await _storage.saveCalibration(_calibration);
     notifyListeners();
@@ -479,7 +518,9 @@ class MeterController extends ChangeNotifier {
   void dispose() {
     _telemetrySub?.cancel();
     _simulator.stop();
+    _channel.setKeepScreenOn(false);
     _channel.stopCamera();
+    telemetryRevision.dispose();
     super.dispose();
   }
 }

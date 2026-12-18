@@ -50,6 +50,7 @@ class RawTelemetryFrame {
     required this.availableZoomPresets,
     required this.source,
     required this.timestampMs,
+    this.exposureTargetOffset = 0.0,
   });
 
   final double kelvin;
@@ -65,6 +66,7 @@ class RawTelemetryFrame {
   final List<double> availableZoomPresets;
   final SensorSource source;
   final int timestampMs;
+  final double exposureTargetOffset;
 
   RawTelemetryFrame copyWith({
     double? kelvin,
@@ -80,6 +82,7 @@ class RawTelemetryFrame {
     List<double>? availableZoomPresets,
     SensorSource? source,
     int? timestampMs,
+    double? exposureTargetOffset,
   }) {
     return RawTelemetryFrame(
       kelvin: kelvin ?? this.kelvin,
@@ -95,6 +98,7 @@ class RawTelemetryFrame {
       availableZoomPresets: availableZoomPresets ?? this.availableZoomPresets,
       source: source ?? this.source,
       timestampMs: timestampMs ?? this.timestampMs,
+      exposureTargetOffset: exposureTargetOffset ?? this.exposureTargetOffset,
     );
   }
 }
@@ -108,6 +112,7 @@ class CalibrationSettings {
     this.thirdStopNd = false,
     this.smoothingEnabled = true,
     this.useSimulatorMode = false,
+    this.keepScreenAwake = true,
   });
 
   final int kelvinOffset;
@@ -117,6 +122,7 @@ class CalibrationSettings {
   final bool thirdStopNd;
   final bool smoothingEnabled;
   final bool useSimulatorMode;
+  final bool keepScreenAwake;
 
   bool get hasOffset =>
       kelvinOffset != 0 || tintOffset.abs() > 0.001 || evOffset.abs() > 0.001;
@@ -129,6 +135,7 @@ class CalibrationSettings {
     bool? thirdStopNd,
     bool? smoothingEnabled,
     bool? useSimulatorMode,
+    bool? keepScreenAwake,
   }) {
     return CalibrationSettings(
       kelvinOffset: (kelvinOffset ?? this.kelvinOffset).clamp(-1000, 1000),
@@ -138,6 +145,7 @@ class CalibrationSettings {
       thirdStopNd: thirdStopNd ?? this.thirdStopNd,
       smoothingEnabled: smoothingEnabled ?? this.smoothingEnabled,
       useSimulatorMode: useSimulatorMode ?? this.useSimulatorMode,
+      keepScreenAwake: keepScreenAwake ?? this.keepScreenAwake,
     );
   }
 
@@ -149,6 +157,7 @@ class CalibrationSettings {
         'thirdStopNd': thirdStopNd,
         'smoothingEnabled': smoothingEnabled,
         'useSimulatorMode': useSimulatorMode,
+        'keepScreenAwake': keepScreenAwake,
       };
 
   factory CalibrationSettings.fromJson(Map<String, dynamic> json) {
@@ -160,6 +169,7 @@ class CalibrationSettings {
       thirdStopNd: json['thirdStopNd'] as bool? ?? false,
       smoothingEnabled: json['smoothingEnabled'] as bool? ?? true,
       useSimulatorMode: json['useSimulatorMode'] as bool? ?? false,
+      keepScreenAwake: json['keepScreenAwake'] as bool? ?? true,
     );
   }
 }

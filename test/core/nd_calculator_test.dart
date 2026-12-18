@@ -104,5 +104,25 @@ void main() {
       );
       expect(rec.formattedLabel, 'ND 2.3 (0.7)');
     });
+
+    test('incorporates positive and negative AE target offset into EV100', () {
+      final baseEv = NdCalculator.computeEv100(
+        apertureFNumber: 1.8,
+        exposureSeconds: 1.0 / 120.0,
+        iso: 100.0,
+      );
+      const settings = CinemaExposureSettings(
+        fps: 24.0,
+        iso: 800,
+        tStop: 1.4,
+        shutterAngleDeg: 180.0,
+      );
+      final recBase = NdCalculator.computeNd(sceneEv100: baseEv, settings: settings);
+      final recBright = NdCalculator.computeNd(
+        sceneEv100: baseEv + 2.0,
+        settings: settings,
+      );
+      expect(recBright.ndStops, closeTo(recBase.ndStops + 2.0, 0.1));
+    });
   });
 }

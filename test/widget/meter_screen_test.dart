@@ -126,4 +126,25 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('5,400K'), findsNothing);
   });
+
+  testWidgets('Tap-to-spot shows honest spot pill and lifecycle pause/resume runs cleanly',
+      (tester) async {
+    final controller = await pumpApp(tester);
+
+    // Tap viewfinder upper-left to set spot point
+    await tester.tapAt(const Offset(180, 180));
+    await tester.pumpAndSettle();
+    expect(controller.spotPoint, isNotNull);
+    expect(find.textContaining('SPOT'), findsOneWidget);
+
+    // Clear spot point by tapping pill
+    await tester.tap(find.textContaining('SPOT'));
+    await tester.pumpAndSettle();
+    expect(controller.spotPoint, isNull);
+
+    // Exercise pause/resume lifecycle hooks cleanly
+    await controller.handleAppPaused();
+    await controller.handleAppResumed();
+    expect(controller.isDemoMode, isTrue);
+  });
 }

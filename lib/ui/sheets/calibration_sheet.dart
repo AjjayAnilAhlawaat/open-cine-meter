@@ -178,6 +178,19 @@ class _CalibrationSheetBody extends StatelessWidget {
                 ),
 
                 SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Keep Screen Awake', style: CineTypography.body),
+                  subtitle: const Text(
+                    'Prevent display sleep while metering on set',
+                    style: CineTypography.caption,
+                  ),
+                  value: cal.keepScreenAwake,
+                  onChanged: (v) => controller.updateCalibration(
+                    cal.copyWith(keepScreenAwake: v),
+                  ),
+                ),
+
+                SwitchListTile(
                   key: const Key('demo_mode_switch'),
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Studio Simulator Mode', style: CineTypography.body),

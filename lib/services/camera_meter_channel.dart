@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:open_cine_meter/core/color_science/cct_calculator.dart';
@@ -30,6 +31,8 @@ class CameraMeterChannel {
   static const String viewType = 'open_cine_meter/camera_preview';
   static const MethodChannel _methods = MethodChannel('open_cine_meter/methods');
   static const EventChannel _telemetry = EventChannel('open_cine_meter/telemetry');
+
+  bool get _isMobilePlatform => Platform.isIOS || Platform.isAndroid;
 
   Stream<RawTelemetryFrame>? _telemetryStream;
 
@@ -97,6 +100,7 @@ class CameraMeterChannel {
   }
 
   Future<void> stopCamera() async {
+    if (!_isMobilePlatform) return;
     try {
       await _methods.invokeMethod<void>('stopCamera');
     } catch (_) {}
@@ -176,8 +180,19 @@ class CameraMeterChannel {
   }
 
   Future<void> openAppSettings() async {
+    if (!_isMobilePlatform) return;
     try {
       await _methods.invokeMethod<void>('openAppSettings');
+    } catch (_) {}
+  }
+
+  Future<void> setKeepScreenOn(bool enabled) async {
+    if (!_isMobilePlatform) return;
+    try {
+      await _methods.invokeMethod<void>(
+        'setKeepScreenOn',
+        <String, dynamic>{'enabled': enabled},
+      );
     } catch (_) {}
   }
 
@@ -199,12 +214,16 @@ class CameraMeterChannel {
     final timestampMs = (map['timestampMs'] as num?)?.toInt() ??
         DateTime.now().millisecondsSinceEpoch;
 
+    final exposureTargetOffset =
+        (map['exposureTargetOffset'] as num?)?.toDouble() ?? 0.0;
+
     final ev100 = (map['ev100'] as num?)?.toDouble() ??
-        NdCalculator.computeEv100(
-          apertureFNumber: aperture,
-          exposureSeconds: exposureSeconds,
-          iso: sensorIso,
-        );
+        (NdCalculator.computeEv100(
+              apertureFNumber: aperture,
+              exposureSeconds: exposureSeconds,
+              iso: sensorIso,
+            ) +
+            exposureTargetOffset);
 
     late final ColorTemperatureReading cct;
     if (source == SensorSource.iosAvFoundation &&
@@ -217,16 +236,30 @@ class CameraMeterChannel {
     } else if (source == SensorSource.androidCamera2 &&
         map['rGain'] != null &&
         map['bGain'] != null) {
-      final transform = (map['colorTransform'] as List<dynamic>?)
-          ?.map((e) => (e as num).toDouble())
-          .toList();
-      cct = CctCalculator.fromCamera2Gains(
-        rGain: (map['rGain'] as num).toDouble(),
-        gEvenGain: (map['gEvenGain'] as num?)?.toDouble() ?? 1.0,
-        gOddGain: (map['gOddGain'] as num?)?.toDouble() ?? 1.0,
-        bGain: (map['bGain'] as num).toDouble(),
-        colorTransform3x3: transform,
-      );
+      final cm1 = _parseMatrix(map['colorMatrix1']);
+      if (cm1 != null) {
+        cct = CctCalculator.fromCamera2DngGains(
+          rGain: (map['rGain'] as num).toDouble(),
+          gEvenGain: (map['gEvenGain'] as num?)?.toDouble() ?? 1.0,
+          gOddGain: (map['gOddGain'] as num?)?.toDouble() ?? 1.0,
+          bGain: (map['bGain'] as num).toDouble(),
+          colorMatrix1: cm1,
+          colorMatrix2: _parseMatrix(map['colorMatrix2']),
+          calibrationMatrix1: _parseMatrix(map['calibrationMatrix1']),
+          calibrationMatrix2: _parseMatrix(map['calibrationMatrix2']),
+          refIlluminant1: (map['refIlluminant1'] as num?)?.toInt(),
+          refIlluminant2: (map['refIlluminant2'] as num?)?.toInt(),
+        );
+      } else {
+        final transform = _parseMatrix(map['colorTransform']);
+        cct = CctCalculator.fromCamera2Gains(
+          rGain: (map['rGain'] as num).toDouble(),
+          gEvenGain: (map['gEvenGain'] as num?)?.toDouble() ?? 1.0,
+          gOddGain: (map['gOddGain'] as num?)?.toDouble() ?? 1.0,
+          bGain: (map['bGain'] as num).toDouble(),
+          colorTransform3x3: transform,
+        );
+      }
     } else if (source == SensorSource.androidPixelFallback &&
         map['linR'] != null &&
         map['linG'] != null &&
@@ -257,6 +290,12 @@ class CameraMeterChannel {
       availableZoomPresets: presets,
       source: source,
       timestampMs: timestampMs,
+      exposureTargetOffset: exposureTargetOffset,
     );
+  }
+
+  List<double>? _parseMatrix(dynamic raw) {
+    if (raw is! List || raw.length != 9) return null;
+    return raw.map((e) => (e as num).toDouble()).toList(growable: false);
   }
 }

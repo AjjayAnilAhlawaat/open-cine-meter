@@ -19,6 +19,7 @@ import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
+import android.hardware.camera2.params.ColorSpaceTransform
 import android.hardware.camera2.params.MeteringRectangle
 import android.media.Image
 import android.media.ImageReader
@@ -32,6 +33,7 @@ import android.util.Size
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
+import android.view.WindowManager
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.engine.plugins.FlutterPlugin
@@ -47,6 +49,7 @@ import io.flutter.plugin.platform.PlatformViewFactory
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -80,6 +83,18 @@ class CineCameraPlugin :
 
     private var activeCameraId: String? = null
     private var activeCharacteristics: CameraCharacteristics? = null
+    private var isLegacyHardware: Boolean = false
+    private var sensorOrientation: Int = 90
+    private var isFrontFacing: Boolean = false
+
+    // Cached DNG calibration metadata for exact CCT/Duv calculation in Dart.
+    private var colorMatrix1: List<Double>? = null
+    private var colorMatrix2: List<Double>? = null
+    private var calibMatrix1: List<Double>? = null
+    private var calibMatrix2: List<Double>? = null
+    private var refIlluminant1: Int? = null
+    private var refIlluminant2: Int? = null
+
     private var currentFacing: String = "back"
     private var currentZoom: Double = 1.0
     private var minZoom: Double = 1.0
@@ -165,7 +180,7 @@ class CineCameraPlugin :
             "setZoom" -> {
                 val requested = call.argument<Number>("zoomFactor")?.toDouble() ?: 1.0
                 currentZoom = requested.coerceIn(minZoom, maxZoom)
-                applyRepeatingRequest()
+                backgroundHandler?.post { applyRepeatingRequest() }
                 result.success(currentZoom)
             }
             "setCameraFacing" -> {
@@ -177,14 +192,14 @@ class CineCameraPlugin :
                 spotX = (call.argument<Number>("x")?.toDouble() ?: 0.5).coerceIn(0.0, 1.0)
                 spotY = (call.argument<Number>("y")?.toDouble() ?: 0.5).coerceIn(0.0, 1.0)
                 spotActive = true
-                applyRepeatingRequest()
+                backgroundHandler?.post { applyRepeatingRequest() }
                 result.success(null)
             }
             "clearSpotPoint" -> {
                 spotX = 0.5
                 spotY = 0.5
                 spotActive = false
-                applyRepeatingRequest()
+                backgroundHandler?.post { applyRepeatingRequest() }
                 result.success(null)
             }
             "captureSnapshot" -> {
@@ -192,6 +207,18 @@ class CineCameraPlugin :
             }
             "getDocumentsPath" -> {
                 result.success(applicationContext.filesDir.absolutePath)
+            }
+            "setKeepScreenOn" -> {
+                val enabled = call.argument<Boolean>("enabled") ?: false
+                activity?.runOnUiThread {
+                    val window = activity?.window
+                    if (enabled) {
+                        window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    } else {
+                        window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    }
+                }
+                result.success(null)
             }
             "openAppSettings" -> {
                 val act = activity
@@ -305,6 +332,17 @@ class CineCameraPlugin :
         return manager.cameraIdList.firstOrNull()
     }
 
+    private fun extractColorMatrix(transform: ColorSpaceTransform?): List<Double>? {
+        if (transform == null) return null
+        val values = ArrayList<Double>(9)
+        for (r in 0 until 3) {
+            for (c in 0 until 3) {
+                values.add(transform.getElement(c, r).toDouble())
+            }
+        }
+        return values
+    }
+
     @SuppressLint("MissingPermission")
     private fun openCamera(facing: String, result: MethodChannel.Result) {
         startBackgroundThread()
@@ -328,6 +366,19 @@ class CineCameraPlugin :
         val chars = manager.getCameraCharacteristics(cameraId)
         activeCameraId = cameraId
         activeCharacteristics = chars
+        isLegacyHardware = chars.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL) ==
+            CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY
+        sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+        isFrontFacing = chars.get(CameraCharacteristics.LENS_FACING) ==
+            CameraCharacteristics.LENS_FACING_FRONT
+
+        colorMatrix1 = extractColorMatrix(chars.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1))
+        colorMatrix2 = extractColorMatrix(chars.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM2))
+        calibMatrix1 = extractColorMatrix(chars.get(CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM1))
+        calibMatrix2 = extractColorMatrix(chars.get(CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM2))
+        refIlluminant1 = chars.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT1)
+        refIlluminant2 = chars.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT2)
+
         configureZoomMetadata(chars)
 
         val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
@@ -337,54 +388,68 @@ class CineCameraPlugin :
             ?.maxByOrNull { it.width * it.height }
             ?: Size(1280, 720)
 
+        val replied = AtomicBoolean(false)
+        fun replyOnce(payload: Map<String, Any>) {
+            if (replied.compareAndSet(false, true)) {
+                mainHandler.post { result.success(payload) }
+            }
+        }
+
         try {
             manager.openCamera(
                 cameraId,
                 object : CameraDevice.StateCallback() {
                     override fun onOpened(camera: CameraDevice) {
                         cameraDevice = camera
-                        createCaptureSession()
-                        mainHandler.post {
-                            result.success(
-                                mapOf(
-                                    "authorized" to true,
-                                    "simulator" to false,
-                                    "availableZooms" to availableZooms,
-                                    "minZoom" to minZoom,
-                                    "maxZoom" to maxZoom,
-                                    "deviceModel" to "${Build.MANUFACTURER} ${Build.MODEL}"
-                                )
+                        createCaptureSessionInternal()
+                        replyOnce(
+                            mapOf(
+                                "authorized" to true,
+                                "simulator" to false,
+                                "availableZooms" to availableZooms,
+                                "minZoom" to minZoom,
+                                "maxZoom" to maxZoom,
+                                "deviceModel" to "${Build.MANUFACTURER} ${Build.MODEL}"
                             )
-                        }
+                        )
                     }
 
                     override fun onDisconnected(camera: CameraDevice) {
                         camera.close()
                         cameraDevice = null
+                        replyOnce(
+                            mapOf(
+                                "authorized" to false,
+                                "simulator" to false,
+                                "availableZooms" to listOf(1.0),
+                                "minZoom" to 1.0,
+                                "maxZoom" to 1.0,
+                                "deviceModel" to Build.MODEL,
+                                "error" to "Camera disconnected"
+                            )
+                        )
                     }
 
                     override fun onError(camera: CameraDevice, error: Int) {
                         camera.close()
                         cameraDevice = null
-                        mainHandler.post {
-                            result.success(
-                                mapOf(
-                                    "authorized" to false,
-                                    "simulator" to false,
-                                    "availableZooms" to listOf(1.0),
-                                    "minZoom" to 1.0,
-                                    "maxZoom" to 1.0,
-                                    "deviceModel" to Build.MODEL,
-                                    "error" to "Camera2 error code $error"
-                                )
+                        replyOnce(
+                            mapOf(
+                                "authorized" to false,
+                                "simulator" to false,
+                                "availableZooms" to listOf(1.0),
+                                "minZoom" to 1.0,
+                                "maxZoom" to 1.0,
+                                "deviceModel" to Build.MODEL,
+                                "error" to "Camera2 error code $error"
                             )
-                        }
+                        )
                     }
                 },
                 backgroundHandler
             )
         } catch (e: Exception) {
-            result.success(
+            replyOnce(
                 mapOf(
                     "authorized" to false,
                     "simulator" to false,
@@ -430,21 +495,20 @@ class CineCameraPlugin :
         activeTextureView = textureView
         if (textureView.isAvailable) {
             configureTransform(textureView, textureView.width, textureView.height)
-            createCaptureSession()
+            backgroundHandler?.post { createCaptureSessionInternal() }
         }
     }
 
     internal fun onSurfaceAvailable(textureView: TextureView, width: Int, height: Int) {
         activeTextureView = textureView
         configureTransform(textureView, width, height)
-        createCaptureSession()
+        backgroundHandler?.post { createCaptureSessionInternal() }
     }
 
     private fun configureTransform(textureView: TextureView, viewWidth: Int, viewHeight: Int) {
         if (viewWidth == 0 || viewHeight == 0) return
         val matrix = Matrix()
         val viewRect = RectF(0f, 0f, viewWidth.toFloat(), viewHeight.toFloat())
-        // Camera sensor output in portrait uses swapped dimensions.
         val bufferRect = RectF(0f, 0f, previewSize.height.toFloat(), previewSize.width.toFloat())
         val centerX = viewRect.centerX()
         val centerY = viewRect.centerY()
@@ -459,35 +523,60 @@ class CineCameraPlugin :
     }
 
     @Suppress("DEPRECATION")
-    private fun createCaptureSession() {
+    private fun createCaptureSessionInternal() {
         val device = cameraDevice ?: return
         val textureView = activeTextureView ?: return
         val surfaceTexture = textureView.surfaceTexture ?: return
 
+        try {
+            captureSession?.close()
+        } catch (_: Exception) {
+        }
+        captureSession = null
+
+        try {
+            imageReader?.close()
+        } catch (_: Exception) {
+        }
+        imageReader = null
+
         surfaceTexture.setDefaultBufferSize(previewSize.width, previewSize.height)
         val previewSurface = Surface(surfaceTexture)
+        val targets = mutableListOf(previewSurface)
 
-        imageReader?.close()
-        val reader = ImageReader.newInstance(160, 120, ImageFormat.YUV_420_888, 2)
-        reader.setOnImageAvailableListener({ r ->
-            val image = r.acquireLatestImage() ?: return@setOnImageAvailableListener
-            try {
-                val avgRgb = sampleYuvSpotToLinearRgb(image, spotX, spotY)
-                synchronized(pixelLock) {
-                    latestPixelRgb = avgRgb
+        if (isLegacyHardware) {
+            val reader = ImageReader.newInstance(160, 120, ImageFormat.YUV_420_888, 2)
+            reader.setOnImageAvailableListener({ r ->
+                val image = r.acquireLatestImage() ?: return@setOnImageAvailableListener
+                try {
+                    val avgRgb = sampleYuvSpotToLinearRgb(image, spotX, spotY)
+                    synchronized(pixelLock) {
+                        latestPixelRgb = avgRgb
+                    }
+                } finally {
+                    image.close()
                 }
-            } finally {
-                image.close()
-            }
-        }, backgroundHandler)
-        imageReader = reader
+            }, backgroundHandler)
+            imageReader = reader
+            targets.add(reader.surface)
+        }
 
         try {
             val builder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
-                addTarget(previewSurface)
-                addTarget(reader.surface)
+                for (surface in targets) {
+                    addTarget(surface)
+                }
                 set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-                set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO)
+                // On LEGACY devices without AWB gains, lock AWB to Daylight (5500K)
+                // so pixel chromaticity retains true colour shifts instead of grey-world AWB.
+                set(
+                    CaptureRequest.CONTROL_AWB_MODE,
+                    if (isLegacyHardware) {
+                        CaptureRequest.CONTROL_AWB_MODE_DAYLIGHT
+                    } else {
+                        CaptureRequest.CONTROL_AWB_MODE_AUTO
+                    }
+                )
                 set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
                 set(
                     CaptureRequest.CONTROL_AF_MODE,
@@ -497,7 +586,7 @@ class CineCameraPlugin :
             previewBuilder = builder
 
             device.createCaptureSession(
-                listOf(previewSurface, reader.surface),
+                targets,
                 object : CameraCaptureSession.StateCallback() {
                     override fun onConfigured(session: CameraCaptureSession) {
                         captureSession = session
@@ -509,6 +598,17 @@ class CineCameraPlugin :
                 backgroundHandler
             )
         } catch (_: Exception) {
+        }
+    }
+
+    private fun portraitToSensorCoords(normX: Double, normY: Double): Pair<Double, Double> {
+        val px = if (isFrontFacing) 1.0 - normX else normX
+        val py = normY
+        return when (sensorOrientation) {
+            90 -> Pair(py, 1.0 - px)
+            270 -> Pair(1.0 - py, px)
+            180 -> Pair(1.0 - px, 1.0 - py)
+            else -> Pair(px, py)
         }
     }
 
@@ -537,24 +637,36 @@ class CineCameraPlugin :
 
         if (spotActive && chars != null) {
             val activeArray = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
-            val maxAeRegions = chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) ?: 0
-            if (activeArray != null && maxAeRegions > 0) {
-                val cx = (spotX * activeArray.width()).toInt().coerceIn(0, activeArray.width() - 1)
-                val cy = (spotY * activeArray.height()).toInt().coerceIn(0, activeArray.height() - 1)
-                val half = max(60, min(activeArray.width(), activeArray.height()) / 10)
+            if (activeArray != null) {
+                val (sx, sy) = portraitToSensorCoords(spotX, spotY)
+                val cropW = (activeArray.width() / max(1.0, currentZoom)).toInt()
+                val cropH = (activeArray.height() / max(1.0, currentZoom)).toInt()
+                val cropLeft = (activeArray.width() - cropW) / 2
+                val cropTop = (activeArray.height() - cropH) / 2
+
+                val cx = (cropLeft + sx * cropW).toInt().coerceIn(0, activeArray.width() - 1)
+                val cy = (cropTop + sy * cropH).toInt().coerceIn(0, activeArray.height() - 1)
+                val half = max(48, min(cropW, cropH) / 10)
                 val rect = Rect(
                     (cx - half).coerceAtLeast(0),
                     (cy - half).coerceAtLeast(0),
                     (cx + half).coerceAtMost(activeArray.width()),
                     (cy + half).coerceAtMost(activeArray.height())
                 )
-                builder.set(
-                    CaptureRequest.CONTROL_AE_REGIONS,
-                    arrayOf(MeteringRectangle(rect, MeteringRectangle.METERING_WEIGHT_MAX))
-                )
+                val regions = arrayOf(MeteringRectangle(rect, MeteringRectangle.METERING_WEIGHT_MAX))
+
+                val maxAe = chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) ?: 0
+                if (maxAe > 0) {
+                    builder.set(CaptureRequest.CONTROL_AE_REGIONS, regions)
+                }
+                val maxAwb = chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AWB) ?: 0
+                if (maxAwb > 0) {
+                    builder.set(CaptureRequest.CONTROL_AWB_REGIONS, regions)
+                }
             }
         } else {
             builder.set(CaptureRequest.CONTROL_AE_REGIONS, null)
+            builder.set(CaptureRequest.CONTROL_AWB_REGIONS, null)
         }
 
         try {
@@ -597,22 +709,22 @@ class CineCameraPlugin :
                 "timestampMs" to now
             )
 
-            if (gains != null && gains.red > 0.05f && gains.blue > 0.05f) {
+            if (gains != null && gains.red > 0.05f && gains.blue > 0.05f && !isLegacyHardware) {
                 payload["source"] = "androidCamera2"
                 payload["rGain"] = gains.red.toDouble()
                 payload["gEvenGain"] = gains.greenEven.toDouble()
                 payload["gOddGain"] = gains.greenOdd.toDouble()
                 payload["bGain"] = gains.blue.toDouble()
 
-                val transform = result.get(CaptureResult.COLOR_CORRECTION_TRANSFORM)
-                if (transform != null) {
-                    val m = mutableListOf<Double>()
-                    for (r in 0 until 3) {
-                        for (c in 0 until 3) {
-                            m.add(transform.getElement(c, r).toDouble())
-                        }
-                    }
-                    payload["colorTransform"] = m
+                colorMatrix1?.let { payload["colorMatrix1"] = it }
+                colorMatrix2?.let { payload["colorMatrix2"] = it }
+                calibMatrix1?.let { payload["calibrationMatrix1"] = it }
+                calibMatrix2?.let { payload["calibrationMatrix2"] = it }
+                refIlluminant1?.let { payload["refIlluminant1"] = it }
+                refIlluminant2?.let { payload["refIlluminant2"] = it }
+
+                extractColorMatrix(result.get(CaptureResult.COLOR_CORRECTION_TRANSFORM))?.let {
+                    payload["colorTransform"] = it
                 }
             } else {
                 val rgb = synchronized(pixelLock) { latestPixelRgb } ?: Triple(1.0, 1.0, 1.0)
@@ -643,8 +755,9 @@ class CineCameraPlugin :
         val uBuf = uPlane.buffer
         val vBuf = vPlane.buffer
 
-        val cx = (normX * w).toInt().coerceIn(8, w - 9)
-        val cy = (normY * h).toInt().coerceIn(8, h - 9)
+        val (sx, sy) = portraitToSensorCoords(normX, normY)
+        val cx = (sx * w).toInt().coerceIn(8, w - 9)
+        val cy = (sy * h).toInt().coerceIn(8, h - 9)
         val radius = max(6, min(w, h) / 10)
 
         var rSum = 0.0

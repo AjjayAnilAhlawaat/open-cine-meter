@@ -24,7 +24,10 @@ class _InfoSheetBody extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: controller,
+      listenable: Listenable.merge(<Listenable>[
+        controller,
+        controller.telemetryRevision,
+      ]),
       builder: (context, _) {
         final raw = controller.latestRaw;
         final shutterDenom =
@@ -77,16 +80,20 @@ class _InfoSheetBody extends StatelessWidget {
                         'Lens / Shutter',
                         'f/${raw.aperture.toStringAsFixed(1)}  •  1/${shutterDenom}s  •  ISO ${raw.sensorIso.round()}',
                       ),
+                      _DiagRow(
+                        'AE Offset',
+                        '${raw.exposureTargetOffset >= 0 ? '+' : ''}${raw.exposureTargetOffset.toStringAsFixed(2)} EV',
+                      ),
                       _DiagRow('Duv', raw.duv.toStringAsFixed(4)),
                       _DiagRow('Optical Zoom', controller.formattedZoom),
                     ],
                   ),
                 ),
                 const SizedBox(height: 14),
-                Text('FIELD METERING TIP', style: CineTypography.paramLabel),
+                Text('FIELD METERING NOTE', style: CineTypography.paramLabel),
                 const SizedBox(height: 4),
                 const Text(
-                  'Point at a neutral white/grey card or zoom directly onto a practical fixture. Use Tap-to-Spot on the viewfinder to isolate a window or LED tube, then tap ↔ to compare against your key light.',
+                  'Phone sensors are reflected 18% middle-grey meters. For critical ND and Kelvin matching, meter off a neutral grey/white card or zoom onto a practical fixture, then dial in offsets under Settings.',
                   style: CineTypography.caption,
                 ),
               ],

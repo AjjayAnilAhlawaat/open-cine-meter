@@ -77,6 +77,67 @@ void main() {
       expect(cool.kelvin, greaterThan(6800.0));
     });
 
+    test('solves DNG ColorMatrix1/2 mired interpolation accurately', () {
+      // Realistic DNG XYZ->Camera matrices (rows = R, G, B sensor sensitivity).
+      // Standard A (2856K) and D65 (6504K) calibrated matrices.
+      const cm1 = <double>[
+        1.25, -0.35, -0.10,
+        -0.30, 1.35, 0.05,
+        0.02, -0.25, 1.15,
+      ];
+      const cm2 = <double>[
+        1.30, -0.40, -0.12,
+        -0.32, 1.38, 0.06,
+        0.04, -0.22, 1.12,
+      ];
+
+      List<double> gainsForXyz(List<double> cm, List<double> xyz) {
+        final r = cm[0] * xyz[0] + cm[1] * xyz[1] + cm[2] * xyz[2];
+        final g = cm[3] * xyz[0] + cm[4] * xyz[1] + cm[5] * xyz[2];
+        final b = cm[6] * xyz[0] + cm[7] * xyz[1] + cm[8] * xyz[2];
+        return <double>[1.0 / r, 1.0 / g, 1.0 / b];
+      }
+
+      // Illuminant A (2856K): CIE XYZ ~ (1.0985, 1.0000, 0.3558)
+      final gainsA = gainsForXyz(cm1, const <double>[1.0985, 1.0, 0.3558]);
+      final readingA = CctCalculator.fromCamera2DngGains(
+        rGain: gainsA[0],
+        gEvenGain: gainsA[1],
+        gOddGain: gainsA[1],
+        bGain: gainsA[2],
+        colorMatrix1: cm1,
+        colorMatrix2: cm2,
+        refIlluminant1: 17,
+        refIlluminant2: 21,
+      );
+      expect(readingA.kelvin, inInclusiveRange(2750.0, 2960.0));
+
+      // D65 (6504K): CIE XYZ ~ (0.95047, 1.0000, 1.08883)
+      final gainsD65 = gainsForXyz(cm2, const <double>[0.95047, 1.0, 1.08883]);
+      final readingD65 = CctCalculator.fromCamera2DngGains(
+        rGain: gainsD65[0],
+        gEvenGain: gainsD65[1],
+        gOddGain: gainsD65[1],
+        bGain: gainsD65[2],
+        colorMatrix1: cm1,
+        colorMatrix2: cm2,
+        refIlluminant1: 17,
+        refIlluminant2: 21,
+      );
+      expect(readingD65.kelvin, inInclusiveRange(6350.0, 6650.0));
+
+      // Singular matrix falls back safely without NaN.
+      final singular = CctCalculator.fromCamera2DngGains(
+        rGain: 1.85,
+        gEvenGain: 1.0,
+        gOddGain: 1.0,
+        bGain: 1.55,
+        colorMatrix1: const <double>[1, 0, 0, 0, 0, 0, 0, 0, 0],
+      );
+      expect(singular.kelvin.isFinite, isTrue);
+      expect(singular.kelvin, inInclusiveRange(6200.0, 6800.0));
+    });
+
     test('formats Kelvin and Tint cleanly', () {
       expect(CctCalculator.formatKelvin(5430), '5,400K');
       expect(CctCalculator.formatKelvin(5430, roundingStep: 50), '5,450K');

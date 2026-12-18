@@ -6,8 +6,8 @@ import UIKit
 final class CineCameraPreviewView: NSObject, FlutterPlatformView {
   private let containerView: PreviewContainerView
 
-  init(frame: CGRect, session: AVCaptureSession?) {
-    self.containerView = PreviewContainerView(frame: frame, session: session)
+  init(frame: CGRect, session: AVCaptureSession?, onLayerReady: (AVCaptureVideoPreviewLayer) -> Void) {
+    self.containerView = PreviewContainerView(frame: frame, session: session, onLayerReady: onLayerReady)
     super.init()
   }
 
@@ -19,7 +19,11 @@ final class CineCameraPreviewView: NSObject, FlutterPlatformView {
 private final class PreviewContainerView: UIView {
   private var previewLayer: AVCaptureVideoPreviewLayer?
 
-  init(frame: CGRect, session: AVCaptureSession?) {
+  init(
+    frame: CGRect,
+    session: AVCaptureSession?,
+    onLayerReady: (AVCaptureVideoPreviewLayer) -> Void
+  ) {
     super.init(frame: frame)
     backgroundColor = .black
     if let session = session {
@@ -28,6 +32,7 @@ private final class PreviewContainerView: UIView {
       layer.frame = bounds
       self.layer.addSublayer(layer)
       self.previewLayer = layer
+      onLayerReady(layer)
     }
   }
 
@@ -57,7 +62,9 @@ final class CineCameraPreviewFactory: NSObject, FlutterPlatformViewFactory {
     viewIdentifier viewId: Int64,
     arguments args: Any?
   ) -> FlutterPlatformView {
-    return CineCameraPreviewView(frame: frame, session: plugin?.captureSession)
+    return CineCameraPreviewView(frame: frame, session: plugin?.captureSession) { [weak plugin] layer in
+      plugin?.activePreviewLayer = layer
+    }
   }
 }
 
@@ -68,6 +75,9 @@ final class CineCameraPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, AVC
   private let ciContext = CIContext()
 
   fileprivate let captureSession = AVCaptureSession()
+  fileprivate weak var activePreviewLayer: AVCaptureVideoPreviewLayer?
+
+  private let stateLock = NSLock()
   private var activeDevice: AVCaptureDevice?
   private var activeInput: AVCaptureDeviceInput?
   private var videoOutput: AVCaptureVideoDataOutput?
@@ -78,10 +88,25 @@ final class CineCameraPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, AVC
   private var minUiZoom: Double = 1.0
   private var maxUiZoom: Double = 4.0
   private var availableZoomPresets: [Double] = [1.0]
+  private var shouldRunSession: Bool = false
 
   private var lastEmitTime: CFTimeInterval = 0
   private let pixelBufferLock = NSLock()
   private var latestPixelBuffer: CVPixelBuffer?
+
+  override init() {
+    super.init()
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(handleInterruptionEnded(_:)),
+      name: AVCaptureSession.interruptionEndedNotification,
+      object: captureSession
+    )
+  }
+
+  deinit {
+    NotificationCenter.default.removeObserver(self)
+  }
 
   static func register(with registrar: FlutterPluginRegistrar) {
     let instance = CineCameraPlugin()
@@ -99,6 +124,18 @@ final class CineCameraPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, AVC
 
     let factory = CineCameraPreviewFactory(plugin: instance)
     registrar.register(factory, withId: "open_cine_meter/camera_preview")
+  }
+
+  @objc private func handleInterruptionEnded(_ notification: Notification) {
+    sessionQueue.async { [weak self] in
+      guard let self = self else { return }
+      self.stateLock.lock()
+      let shouldRun = self.shouldRunSession
+      self.stateLock.unlock()
+      if shouldRun && !self.captureSession.isRunning {
+        self.captureSession.startRunning()
+      }
+    }
   }
 
   func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
@@ -121,7 +158,13 @@ final class CineCameraPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, AVC
 
     case "stopCamera":
       sessionQueue.async { [weak self] in
-        self?.captureSession.stopRunning()
+        guard let self = self else { return }
+        self.stateLock.lock()
+        self.shouldRunSession = false
+        self.stateLock.unlock()
+        if self.captureSession.isRunning {
+          self.captureSession.stopRunning()
+        }
       }
       result(nil)
 
@@ -139,14 +182,26 @@ final class CineCameraPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, AVC
       setSpotPoint(x: x, y: y, result: result)
 
     case "clearSpotPoint":
-      setSpotPoint(x: 0.5, y: 0.5, result: result)
+      resetSpotToCenter(result: result)
 
     case "captureSnapshot":
-      result(captureSnapshotToDisk())
+      DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        let path = self?.captureSnapshotToDisk()
+        DispatchQueue.main.async {
+          result(path)
+        }
+      }
 
     case "getDocumentsPath":
       let path = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.path
       result(path)
+
+    case "setKeepScreenOn":
+      let enabled = args?["enabled"] as? Bool ?? false
+      DispatchQueue.main.async {
+        UIApplication.shared.isIdleTimerDisabled = enabled
+      }
+      result(nil)
 
     case "openAppSettings":
       DispatchQueue.main.async {
@@ -173,7 +228,10 @@ final class CineCameraPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, AVC
     ])
     return
     #else
+    stateLock.lock()
     currentFacing = facing
+    stateLock.unlock()
+
     let status = AVCaptureDevice.authorizationStatus(for: .video)
     switch status {
     case .authorized:
@@ -221,7 +279,9 @@ final class CineCameraPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, AVC
       "deviceModel": UIDevice.current.model
     ])
     #else
+    stateLock.lock()
     currentFacing = facing
+    stateLock.unlock()
     configureAndStartSession(facing: facing, result: result)
     #endif
   }
@@ -309,8 +369,16 @@ final class CineCameraPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, AVC
       }
 
       self.captureSession.commitConfiguration()
-      self.activeDevice = device
+
       self.configureDeviceDefaults(device: device)
+
+      self.stateLock.lock()
+      self.activeDevice = device
+      self.shouldRunSession = true
+      let presets = self.availableZoomPresets
+      let minZ = self.minUiZoom
+      let maxZ = self.maxUiZoom
+      self.stateLock.unlock()
 
       if !self.captureSession.isRunning {
         self.captureSession.startRunning()
@@ -319,9 +387,9 @@ final class CineCameraPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, AVC
       let payload: [String: Any] = [
         "authorized": true,
         "simulator": false,
-        "availableZooms": self.availableZoomPresets,
-        "minZoom": self.minUiZoom,
-        "maxZoom": self.maxUiZoom,
+        "availableZooms": presets,
+        "minZoom": minZ,
+        "maxZoom": maxZ,
         "deviceModel": device.localizedName
       ]
       DispatchQueue.main.async {
@@ -334,11 +402,10 @@ final class CineCameraPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, AVC
     let switchOvers = device.virtualDeviceSwitchOverVideoZoomFactors.map { $0.doubleValue }
     let hasUltraWide = device.deviceType == .builtInTripleCamera || device.deviceType == .builtInDualWideCamera
     let baseWide = (hasUltraWide && !switchOvers.isEmpty) ? switchOvers[0] : 1.0
-    self.baseWideZoomFactor = baseWide
 
     var presets: [Double] = []
     if hasUltraWide && baseWide > 1.0 {
-      presets.append((1.0 / baseWide * 10.0).rounded() / 10.0) // ~0.5x
+      presets.append((1.0 / baseWide * 10.0).rounded() / 10.0)
     }
     presets.append(1.0)
     if hasUltraWide {
@@ -354,10 +421,13 @@ final class CineCameraPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, AVC
       presets.append(2.0)
     }
 
+    stateLock.lock()
+    self.baseWideZoomFactor = baseWide
     self.availableZoomPresets = Array(Set(presets)).sorted()
     self.minUiZoom = Double(device.minAvailableVideoZoomFactor) / baseWide
     self.maxUiZoom = min(10.0, Double(device.maxAvailableVideoZoomFactor) / baseWide)
     self.currentUiZoom = 1.0
+    stateLock.unlock()
 
     do {
       try device.lockForConfiguration()
@@ -380,47 +450,105 @@ final class CineCameraPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, AVC
 
   private func setZoom(uiZoom: Double, result: @escaping FlutterResult) {
     sessionQueue.async { [weak self] in
-      guard let self = self, let device = self.activeDevice else {
+      guard let self = self else { return }
+      self.stateLock.lock()
+      let device = self.activeDevice
+      let minZ = self.minUiZoom
+      let maxZ = self.maxUiZoom
+      let baseWide = self.baseWideZoomFactor
+      self.stateLock.unlock()
+
+      guard let activeDev = device else {
         DispatchQueue.main.async { result(uiZoom) }
         return
       }
-      let clampedUi = uiZoom.clamped(to: self.minUiZoom...self.maxUiZoom)
-      let nativeZoom = CGFloat(clampedUi * self.baseWideZoomFactor).clamped(
-        to: device.minAvailableVideoZoomFactor...device.maxAvailableVideoZoomFactor
+
+      let clampedUi = uiZoom.clamped(to: minZ...maxZ)
+      let nativeZoom = CGFloat(clampedUi * baseWide).clamped(
+        to: activeDev.minAvailableVideoZoomFactor...activeDev.maxAvailableVideoZoomFactor
       )
+      var updatedUiZoom = clampedUi
       do {
-        try device.lockForConfiguration()
-        device.videoZoomFactor = nativeZoom
-        device.unlockForConfiguration()
-        self.currentUiZoom = Double(nativeZoom) / self.baseWideZoomFactor
+        try activeDev.lockForConfiguration()
+        activeDev.videoZoomFactor = nativeZoom
+        activeDev.unlockForConfiguration()
+        updatedUiZoom = Double(nativeZoom) / baseWide
+        self.stateLock.lock()
+        self.currentUiZoom = updatedUiZoom
+        self.stateLock.unlock()
       } catch {}
-      let outZoom = self.currentUiZoom
-      DispatchQueue.main.async { result(outZoom) }
+
+      DispatchQueue.main.async { result(updatedUiZoom) }
     }
   }
 
   private func setSpotPoint(x: Double, y: Double, result: @escaping FlutterResult) {
+    let clampedX = x.clamped(to: 0.0...1.0)
+    let clampedY = y.clamped(to: 0.0...1.0)
+
+    DispatchQueue.main.async { [weak self] in
+      guard let self = self else {
+        result(nil)
+        return
+      }
+
+      let convertedPoint: CGPoint
+      if let layer = self.activePreviewLayer, layer.bounds.width > 0, layer.bounds.height > 0 {
+        let layerPoint = CGPoint(
+          x: clampedX * layer.bounds.width,
+          y: clampedY * layer.bounds.height
+        )
+        let devicePt = layer.captureDevicePointConverted(fromLayerPoint: layerPoint)
+        convertedPoint = CGPoint(
+          x: Double(devicePt.x).clamped(to: 0.0...1.0),
+          y: Double(devicePt.y).clamped(to: 0.0...1.0)
+        )
+      } else {
+        self.stateLock.lock()
+        let facing = self.currentFacing
+        self.stateLock.unlock()
+        convertedPoint = facing == "front"
+          ? CGPoint(x: clampedY, y: clampedX)
+          : CGPoint(x: clampedY, y: 1.0 - clampedX)
+      }
+
+      self.applyDeviceSpotPoint(convertedPoint, result: result)
+    }
+  }
+
+  private func resetSpotToCenter(result: @escaping FlutterResult) {
+    applyDeviceSpotPoint(CGPoint(x: 0.5, y: 0.5), result: result)
+  }
+
+  private func applyDeviceSpotPoint(_ point: CGPoint, result: @escaping FlutterResult) {
     sessionQueue.async { [weak self] in
-      guard let device = self?.activeDevice else {
+      guard let self = self else {
         DispatchQueue.main.async { result(nil) }
         return
       }
-      let point = CGPoint(x: x.clamped(to: 0.0...1.0), y: y.clamped(to: 0.0...1.0))
+      self.stateLock.lock()
+      let device = self.activeDevice
+      self.stateLock.unlock()
+
+      guard let activeDev = device else {
+        DispatchQueue.main.async { result(nil) }
+        return
+      }
       do {
-        try device.lockForConfiguration()
-        if device.isExposurePointOfInterestSupported {
-          device.exposurePointOfInterest = point
-          if device.isExposureModeSupported(.continuousAutoExposure) {
-            device.exposureMode = .continuousAutoExposure
+        try activeDev.lockForConfiguration()
+        if activeDev.isExposurePointOfInterestSupported {
+          activeDev.exposurePointOfInterest = point
+          if activeDev.isExposureModeSupported(.continuousAutoExposure) {
+            activeDev.exposureMode = .continuousAutoExposure
           }
         }
-        if device.isFocusPointOfInterestSupported {
-          device.focusPointOfInterest = point
-          if device.isFocusModeSupported(.continuousAutoFocus) {
-            device.focusMode = .continuousAutoFocus
+        if activeDev.isFocusPointOfInterestSupported {
+          activeDev.focusPointOfInterest = point
+          if activeDev.isFocusModeSupported(.continuousAutoFocus) {
+            activeDev.focusMode = .continuousAutoFocus
           }
         }
-        device.unlockForConfiguration()
+        activeDev.unlockForConfiguration()
       } catch {}
       DispatchQueue.main.async { result(nil) }
     }
@@ -441,20 +569,29 @@ final class CineCameraPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, AVC
     if now - lastEmitTime < 0.066 { return }
     lastEmitTime = now
 
-    guard let device = activeDevice, let sink = eventSink else { return }
+    stateLock.lock()
+    let device = activeDevice
+    let uiZoom = currentUiZoom
+    let minZ = minUiZoom
+    let maxZ = maxUiZoom
+    let presets = availableZoomPresets
+    stateLock.unlock()
 
-    let rawGains = device.deviceWhiteBalanceGains
-    let maxGain = max(1.0, device.maxWhiteBalanceGain)
+    guard let activeDev = device, let sink = eventSink else { return }
+
+    let rawGains = activeDev.deviceWhiteBalanceGains
+    let maxGain = max(1.0, activeDev.maxWhiteBalanceGain)
     let clampedGains = AVCaptureDevice.WhiteBalanceGains(
       redGain: rawGains.redGain.clamped(to: 1.0...maxGain),
       greenGain: rawGains.greenGain.clamped(to: 1.0...maxGain),
       blueGain: rawGains.blueGain.clamped(to: 1.0...maxGain)
     )
-    let tempAndTint = device.temperatureAndTintValues(for: clampedGains)
+    let tempAndTint = activeDev.temperatureAndTintValues(for: clampedGains)
 
-    let aperture = Double(device.lensAperture)
-    let exposureSeconds = max(1e-6, CMTimeGetSeconds(device.exposureDuration))
-    let iso = Double(device.iso)
+    let aperture = Double(activeDev.lensAperture)
+    let exposureSeconds = max(1e-6, CMTimeGetSeconds(activeDev.exposureDuration))
+    let iso = Double(activeDev.iso)
+    let exposureTargetOffset = Double(activeDev.exposureTargetOffset)
 
     let payload: [String: Any] = [
       "source": "iosAvFoundation",
@@ -463,10 +600,11 @@ final class CineCameraPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, AVC
       "aperture": aperture,
       "exposureSeconds": exposureSeconds,
       "iso": iso,
-      "zoomFactor": currentUiZoom,
-      "minZoom": minUiZoom,
-      "maxZoom": maxUiZoom,
-      "availableZooms": availableZoomPresets,
+      "exposureTargetOffset": exposureTargetOffset,
+      "zoomFactor": uiZoom,
+      "minZoom": minZ,
+      "maxZoom": maxZ,
+      "availableZooms": presets,
       "timestampMs": Int(Date().timeIntervalSince1970 * 1000.0)
     ]
 
@@ -480,9 +618,13 @@ final class CineCameraPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, AVC
     let buffer = latestPixelBuffer
     pixelBufferLock.unlock()
 
+    stateLock.lock()
+    let facing = currentFacing
+    stateLock.unlock()
+
     guard let pixelBuffer = buffer else { return nil }
     var ciImage = CIImage(cvPixelBuffer: pixelBuffer)
-    ciImage = ciImage.oriented(.right)
+    ciImage = ciImage.oriented(facing == "front" ? .leftMirrored : .right)
 
     let extent = ciImage.extent
     let maxDim = max(extent.width, extent.height)

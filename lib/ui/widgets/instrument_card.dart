@@ -17,10 +17,12 @@ class InstrumentCard extends StatelessWidget {
     super.key,
     required this.controller,
     required this.onOpenHistory,
+    this.onCaptureFlash,
   });
 
   final MeterController controller;
   final VoidCallback onOpenHistory;
+  final VoidCallback? onCaptureFlash;
 
   @override
   Widget build(BuildContext context) {
@@ -135,7 +137,10 @@ class InstrumentCard extends StatelessWidget {
                 isComparing: controller.isComparing,
                 zoomLabel: controller.formattedZoom,
                 onToggleCompare: controller.toggleQuickCompare,
-                onCapture: controller.captureShot,
+                onCapture: () {
+                  onCaptureFlash?.call();
+                  controller.captureShot();
+                },
                 onCycleZoom: controller.cycleZoom,
               ),
             ],

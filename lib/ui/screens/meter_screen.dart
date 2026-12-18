@@ -22,8 +22,40 @@ class MeterScreen extends StatefulWidget {
   State<MeterScreen> createState() => _MeterScreenState();
 }
 
-class _MeterScreenState extends State<MeterScreen> {
+class _MeterScreenState extends State<MeterScreen>
+    with WidgetsBindingObserver {
   double _pinchBaseZoom = 1.0;
+  bool _shutterFlashVisible = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused) {
+      widget.controller.handleAppPaused();
+    } else if (state == AppLifecycleState.resumed) {
+      widget.controller.handleAppResumed();
+    }
+  }
+
+  void _triggerShutterFlash() {
+    setState(() => _shutterFlashVisible = true);
+    Future<void>.delayed(const Duration(milliseconds: 110), () {
+      if (mounted) {
+        setState(() => _shutterFlashVisible = false);
+      }
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -137,7 +169,9 @@ class _MeterScreenState extends State<MeterScreen> {
                         )
                       else if (spot != null)
                         _StatusPill(
-                          label: 'SPOT • RESET',
+                          label: ctrl.spotSupportsAwb
+                              ? 'SPOT AE/AWB • RESET'
+                              : 'SPOT AE • RESET',
                           color: CineColors.textPrimary,
                           onTap: ctrl.clearSpotPoint,
                         )
@@ -225,14 +259,33 @@ class _MeterScreenState extends State<MeterScreen> {
                   ),
                 ),
 
-              // 6. Floating Bottom Instrument Card
+              // 6. Subtle Shutter Flash Feedback
+              IgnorePointer(
+                child: AnimatedOpacity(
+                  opacity: _shutterFlashVisible ? 0.24 : 0.0,
+                  duration: CineMotion.resolve(context, CineMotion.press),
+                  curve: CineMotion.easeOut,
+                  child: const ColoredBox(color: CineColors.shutterFill),
+                ),
+              ),
+
+              // 7. Floating Bottom Instrument Card (scoped 15 Hz telemetry rebuilds)
               Positioned(
                 left: 18,
                 right: 18,
                 bottom: MediaQuery.paddingOf(context).bottom + 14,
-                child: InstrumentCard(
-                  controller: ctrl,
-                  onOpenHistory: () => showHistorySheet(context, ctrl),
+                child: ListenableBuilder(
+                  listenable: Listenable.merge(<Listenable>[
+                    ctrl,
+                    ctrl.telemetryRevision,
+                  ]),
+                  builder: (context, _) {
+                    return InstrumentCard(
+                      controller: ctrl,
+                      onOpenHistory: () => showHistorySheet(context, ctrl),
+                      onCaptureFlash: _triggerShutterFlash,
+                    );
+                  },
                 ),
               ),
             ],
