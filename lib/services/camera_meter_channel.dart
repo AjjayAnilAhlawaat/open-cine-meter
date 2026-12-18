@@ -39,7 +39,7 @@ class CameraMeterChannel {
   Stream<RawTelemetryFrame> telemetryStream() {
     _telemetryStream ??= _telemetry
         .receiveBroadcastStream()
-        .map((dynamic event) => _parseTelemetryEvent(event))
+        .map((dynamic event) => parseTelemetryEvent(event))
         .where((frame) => frame != null)
         .cast<RawTelemetryFrame>();
     return _telemetryStream!;
@@ -196,7 +196,7 @@ class CameraMeterChannel {
     } catch (_) {}
   }
 
-  RawTelemetryFrame? _parseTelemetryEvent(dynamic raw) {
+  RawTelemetryFrame? parseTelemetryEvent(dynamic raw) {
     if (raw is! Map) return null;
     final map = Map<String, dynamic>.from(raw);
     final source = SensorSource.fromWire(map['source'] as String?);

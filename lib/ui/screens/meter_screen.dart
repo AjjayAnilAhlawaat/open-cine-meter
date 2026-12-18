@@ -160,28 +160,32 @@ class _MeterScreenState extends State<MeterScreen>
                         icon: Icons.info_outline,
                         onTap: () => showInfoSheet(context, ctrl),
                       ),
-                      const Spacer(),
-                      if (ctrl.isHeld)
-                        _StatusPill(
-                          label: 'HOLD',
-                          color: CineColors.holdAccent,
-                          onTap: ctrl.toggleHold,
-                        )
-                      else if (spot != null)
-                        _StatusPill(
-                          label: ctrl.spotSupportsAwb
-                              ? 'SPOT AE/AWB • RESET'
-                              : 'SPOT AE • RESET',
-                          color: CineColors.textPrimary,
-                          onTap: ctrl.clearSpotPoint,
-                        )
-                      else if (ctrl.isDemoMode)
-                        _StatusPill(
-                          label: 'DEMO • ${ctrl.activeDemoPreset.name.toUpperCase()}',
-                          color: CineColors.textSecondary,
-                          onTap: () => _cycleDemoPreset(ctrl),
+                      Expanded(
+                        child: Center(
+                          child: ctrl.isHeld
+                              ? _StatusPill(
+                                  label: 'HOLD',
+                                  color: CineColors.holdAccent,
+                                  onTap: ctrl.toggleHold,
+                                )
+                              : spot != null
+                                  ? _StatusPill(
+                                      label: ctrl.spotSupportsAwb
+                                          ? 'SPOT AE/AWB • RESET'
+                                          : 'SPOT AE • RESET',
+                                      color: CineColors.textPrimary,
+                                      onTap: ctrl.clearSpotPoint,
+                                    )
+                                  : ctrl.isDemoMode
+                                      ? _StatusPill(
+                                          label:
+                                              'DEMO • ${ctrl.activeDemoPreset.name.toUpperCase()}',
+                                          color: CineColors.textSecondary,
+                                          onTap: () => _cycleDemoPreset(ctrl),
+                                        )
+                                      : const SizedBox.shrink(),
                         ),
-                      const Spacer(),
+                      ),
                       _HeaderIconButton(
                         key: const Key('settings_button'),
                         semanticLabel: 'Calibration and settings',
@@ -193,12 +197,14 @@ class _MeterScreenState extends State<MeterScreen>
                 ),
               ),
 
-              // 5. Permission Denied Recovery Card
+              // 5. Permission Denied Recovery Card (anchored in upper viewfinder
+              // so InstrumentCard never overlaps its CTA buttons)
               if (ctrl.lifecycleState == CameraLifecycleState.permissionDenied)
-                Center(
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 28),
-                    child: Container(
+                Positioned(
+                  top: MediaQuery.paddingOf(context).top + 70,
+                  left: 24,
+                  right: 24,
+                  child: Container(
                       padding: const EdgeInsets.all(CineSpacing.xl),
                       decoration: BoxDecoration(
                         color: CineColors.instrumentSurface,
@@ -256,7 +262,6 @@ class _MeterScreenState extends State<MeterScreen>
                         ],
                       ),
                     ),
-                  ),
                 ),
 
               // 6. Subtle Shutter Flash Feedback
@@ -436,6 +441,8 @@ class _StatusPill extends StatelessWidget {
         ),
         child: Text(
           label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
           style: CineTypography.paramLabel.copyWith(color: color),
         ),
       ),

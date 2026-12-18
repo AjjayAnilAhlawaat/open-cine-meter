@@ -35,7 +35,7 @@ class _InfoSheetBody extends StatelessWidget {
 
         return SafeArea(
           top: false,
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(
               CineSpacing.xl,
               10,

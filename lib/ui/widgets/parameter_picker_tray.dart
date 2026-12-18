@@ -60,6 +60,7 @@ class ParameterPickerTray extends StatelessWidget {
           SizedBox(
             height: 40,
             child: ListView.separated(
+              key: ValueKey<ExposureParamField>(field),
               scrollDirection: Axis.horizontal,
               itemCount: chips.length,
               separatorBuilder: (_, _) => const SizedBox(width: 6),

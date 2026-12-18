@@ -44,5 +44,42 @@ void main() {
       expect(result.matchSummary, contains('M-1.0'));
       expect(result.matchSummary, contains('+1.2 EV'));
     });
+
+    test('reports exact match and deadband rounding cleanly', () {
+      const ref = CompareReference(
+        kelvin: 5600.0,
+        tintScale: 0.0,
+        ev100: 10.0,
+      );
+
+      final exact = CompareCalculator.compare(
+        reference: ref,
+        liveKelvin: 5620.0, // within 50K rounding deadband
+        liveTintScale: 0.04, // within 0.05 tint deadband
+        liveEv100: 10.0,
+      );
+
+      expect(exact.matchSummary, contains('0K match'));
+      expect(exact.matchSummary, contains('Tint 0.0'));
+      expect(exact.matchSummary, contains('+0.0 EV'));
+    });
+
+    test('handles extreme 1500K vs 20000K bounds without overflow', () {
+      const ref = CompareReference(
+        kelvin: 1500.0,
+        tintScale: -5.0,
+        ev100: -2.0,
+      );
+      final result = CompareCalculator.compare(
+        reference: ref,
+        liveKelvin: 20000.0,
+        liveTintScale: 5.0,
+        liveEv100: 16.0,
+      );
+      expect(result.deltaKelvin, closeTo(18500.0, 0.1));
+      expect(result.deltaTint, closeTo(10.0, 0.01));
+      expect(result.deltaStops, closeTo(18.0, 0.01));
+      expect(result.deltaMired.isFinite, isTrue);
+    });
   });
 }
