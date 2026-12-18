@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -183,6 +184,53 @@ void main() {
       expect(loaded.history, hasLength(1));
       expect(loaded.history.first.note, 'North window key');
       expect(loaded.history.first.ndLabel, 'ND 7 (2.1)');
+    });
+
+    test('migrates legacy iOS container UUID snapshot paths to current Documents dir and stores relative paths', () async {
+      final tempDir = Directory.systemTemp.createTempSync('open_cine_meter_ios_uuid_');
+      addTearDown(() {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+
+      final snapDir = Directory('${tempDir.path}/snapshots')..createSync(recursive: true);
+      File('${snapDir.path}/photo1.jpg').writeAsBytesSync(<int>[1, 2, 3]);
+
+      const legacyShot = ShotReading(
+        id: 'legacy-1',
+        capturedAtIso: '2026-12-18T12:35:00.000Z',
+        kelvin: 5100.0,
+        tintScale: -0.1,
+        duv: -0.0004,
+        ev100: 8.67,
+        ndLabel: 'ND 5 (1.5)',
+        fps: 23.98,
+        iso: 800,
+        tStop: 1.4,
+        shutterAngleDeg: 180.0,
+        zoomFactor: 1.0,
+        cameraFacing: 'back',
+        snapshotPath:
+            '/var/mobile/Containers/Data/Application/OLD-UUID-1234/Documents/snapshots/photo1.jpg',
+      );
+
+      File('${tempDir.path}/shot_history.json')
+          .writeAsStringSync(jsonEncode(<Map<String, dynamic>>[legacyShot.toJson()]));
+
+      final storage = StorageService(channel: _StubPathChannel(tempDir.path));
+      final loaded = await storage.loadAll();
+
+      expect(loaded.history, hasLength(1));
+      expect(loaded.history.first.snapshotPath, '${tempDir.path}/snapshots/photo1.jpg');
+      expect(File(loaded.history.first.snapshotPath!).existsSync(), isTrue);
+
+      await storage.saveHistory(loaded.history);
+      final persisted = jsonDecode(
+        File('${tempDir.path}/shot_history.json').readAsStringSync(),
+      ) as List<dynamic>;
+      expect(
+        (persisted.first as Map<String, dynamic>)['snapshotPath'],
+        'snapshots/photo1.jpg',
+      );
     });
 
     test('recovers cleanly from corrupted JSON files on disk', () async {

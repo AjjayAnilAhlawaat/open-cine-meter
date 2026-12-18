@@ -86,6 +86,11 @@ class StorageService {
           history = raw
               .whereType<Map<String, dynamic>>()
               .map(ShotReading.fromJson)
+              .map(
+                (shot) => shot.copyWith(
+                  snapshotPath: _resolveSnapshotPath(shot.snapshotPath, dir.path),
+                ),
+              )
               .toList();
         }
       }
@@ -139,9 +144,39 @@ class StorageService {
     final dir = _dir;
     if (dir == null) return;
     try {
-      final payload = history.map((s) => s.toJson()).toList();
+      final payload = history
+          .map(
+            (s) => s
+                .copyWith(snapshotPath: _toRelativeSnapshotPath(s.snapshotPath))
+                .toJson(),
+          )
+          .toList();
       await File('${dir.path}/shot_history.json')
           .writeAsString(jsonEncode(payload));
     } catch (_) {}
+  }
+
+  static String? _toRelativeSnapshotPath(String? path) {
+    if (path == null || path.isEmpty) return path;
+    if (path.startsWith('snapshots/')) return path;
+    const marker = '/snapshots/';
+    final idx = path.lastIndexOf(marker);
+    if (idx >= 0) {
+      return 'snapshots/${path.substring(idx + marker.length)}';
+    }
+    return path;
+  }
+
+  static String? _resolveSnapshotPath(String? storedPath, String docsDirPath) {
+    if (storedPath == null || storedPath.isEmpty) return storedPath;
+    if (storedPath.startsWith('snapshots/')) {
+      return '$docsDirPath/$storedPath';
+    }
+    const marker = '/snapshots/';
+    final idx = storedPath.lastIndexOf(marker);
+    if (idx >= 0) {
+      return '$docsDirPath/snapshots/${storedPath.substring(idx + marker.length)}';
+    }
+    return storedPath;
   }
 }
