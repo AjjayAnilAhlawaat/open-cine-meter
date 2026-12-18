@@ -280,4 +280,25 @@ void main() {
     await controller.handleAppResumed();
     expect(controller.isDemoMode, isTrue);
   });
+
+  testWidgets('Match Reference Camera flow calculates and saves calibration cleanly',
+      (tester) async {
+    final controller = await pumpApp(tester);
+
+    await tester.tap(find.byKey(const Key('settings_button')));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('match_camera_button')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Match Exposure'), findsOneWidget);
+    expect(find.byKey(const Key('apply_match_camera_button')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('apply_match_camera_button')));
+    await tester.pumpAndSettle();
+
+    expect(controller.calibration.hasOffset, isTrue);
+    expect(controller.activeLensOffset.hasOffset, isTrue);
+    expect(find.textContaining('Saved for'), findsOneWidget);
+  });
 }

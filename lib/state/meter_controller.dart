@@ -101,20 +101,48 @@ class MeterController extends ChangeNotifier {
   RawTelemetryFrame get latestRaw => _latestRaw;
   DemoLightingPreset get activeDemoPreset => _simulator.activePreset;
 
+  String? get activeLensKey {
+    if (isDemoMode) return null;
+    final physId = _latestRaw.physicalCameraId;
+    if (physId != null && physId.isNotEmpty) {
+      return '${_facing.wire}:$physId';
+    }
+    return '${_facing.wire}:default';
+  }
+
+  String get activeLensLabel {
+    if (isDemoMode) return 'Studio Simulator';
+    final prefix = _facing == CameraFacing.front ? 'Front' : 'Back';
+    final physId = _latestRaw.physicalCameraId;
+    if (physId != null && physId.isNotEmpty) {
+      return '$prefix • $physId ($formattedZoom)';
+    }
+    return '$prefix Camera ($formattedZoom)';
+  }
+
+  LensCalibrationOffset get activeLensOffset =>
+      _calibration.offsetForLens(activeLensKey);
+
+  double get rawCurrentKelvin =>
+      _isHeld ? (_heldKelvin ?? _smoothedKelvin) : _smoothedKelvin;
+
+  double get rawCurrentTint =>
+      _isHeld ? (_heldTint ?? _smoothedTint) : _smoothedTint;
+
+  double get rawCurrentEv100 =>
+      _isHeld ? (_heldEv100 ?? _smoothedEv100) : _smoothedEv100;
+
   double get displayedKelvin {
-    final base = _isHeld ? (_heldKelvin ?? _smoothedKelvin) : _smoothedKelvin;
-    return (base + _calibration.kelvinOffset)
+    return (rawCurrentKelvin + activeLensOffset.kelvinOffset)
         .clamp(CctCalculator.minKelvin, CctCalculator.maxKelvin);
   }
 
   double get displayedTint {
-    final base = _isHeld ? (_heldTint ?? _smoothedTint) : _smoothedTint;
-    return (base + _calibration.tintOffset).clamp(-5.0, 5.0);
+    return (rawCurrentTint + activeLensOffset.tintOffset).clamp(-5.0, 5.0);
   }
 
   double get displayedEv100 {
-    final base = _isHeld ? (_heldEv100 ?? _smoothedEv100) : _smoothedEv100;
-    return base + _calibration.evOffset;
+    return rawCurrentEv100 + activeLensOffset.evOffset;
   }
 
   String get formattedKelvin => CctCalculator.formatKelvin(
@@ -507,6 +535,52 @@ class MeterController extends ChangeNotifier {
       await _channel.setKeepScreenOn(next.keepScreenAwake);
     }
     notifyListeners();
+  }
+
+  Future<void> updateActiveLensOffset(LensCalibrationOffset next) async {
+    await updateCalibration(_calibration.withLensOffset(activeLensKey, next));
+  }
+
+  Future<void> resetActiveLensCalibration() async {
+    HapticFeedback.selectionClick();
+    var next = _calibration.withLensOffset(
+      activeLensKey,
+      const LensCalibrationOffset(),
+    );
+    if (next.offsetForLens(activeLensKey).hasOffset) {
+      next = next.copyWith(kelvinOffset: 0, tintOffset: 0.0, evOffset: 0.0);
+    }
+    await updateCalibration(next);
+  }
+
+  Future<LensCalibrationOffset> matchReferenceCamera({
+    double? refAperture,
+    double? refShutterSeconds,
+    int? refIso,
+    double? refKelvin,
+    double? refTint,
+  }) async {
+    var next = activeLensOffset;
+    if (refAperture != null && refShutterSeconds != null && refIso != null) {
+      final targetEv = NdCalculator.computeEv100(
+        apertureFNumber: refAperture,
+        exposureSeconds: refShutterSeconds,
+        iso: refIso.toDouble(),
+      );
+      final deltaEv = ((targetEv - rawCurrentEv100) * 10.0).round() / 10.0;
+      next = next.copyWith(evOffset: deltaEv);
+    }
+    if (refKelvin != null) {
+      final deltaK = ((refKelvin - rawCurrentKelvin) / 10.0).round() * 10;
+      next = next.copyWith(kelvinOffset: deltaK);
+    }
+    if (refTint != null) {
+      final deltaTint = ((refTint - rawCurrentTint) * 10.0).round() / 10.0;
+      next = next.copyWith(tintOffset: deltaTint);
+    }
+    HapticFeedback.mediumImpact();
+    await updateActiveLensOffset(next);
+    return activeLensOffset;
   }
 
   Future<void> resetCalibration() async {

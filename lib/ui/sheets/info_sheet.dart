@@ -104,6 +104,11 @@ class _InfoSheetBody extends StatelessWidget {
                           'AWB Gains',
                           'R ${raw.rGain!.toStringAsFixed(2)}  G ${raw.gGain!.toStringAsFixed(2)}  B ${raw.bGain!.toStringAsFixed(2)}',
                         ),
+                      if (controller.activeLensOffset.hasOffset)
+                        _DiagRow(
+                          'Lens Offset',
+                          '${controller.activeLensOffset.evOffset >= 0 ? '+' : ''}${controller.activeLensOffset.evOffset.toStringAsFixed(1)} EV  •  ${controller.activeLensOffset.kelvinOffset >= 0 ? '+' : ''}${controller.activeLensOffset.kelvinOffset}K  •  ${controller.activeLensOffset.tintOffset >= 0 ? '+' : ''}${controller.activeLensOffset.tintOffset.toStringAsFixed(1)}',
+                        ),
                       _DiagRow('Optical Zoom', controller.formattedZoom),
                     ],
                   ),

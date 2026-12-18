@@ -312,7 +312,7 @@ void main() {
       );
       expect(clampedHigh.kelvinOffset, 1000);
       expect(clampedHigh.tintOffset, 2.5);
-      expect(clampedHigh.evOffset, 3.0);
+      expect(clampedHigh.evOffset, 4.0);
 
       final clampedLow = base.copyWith(
         kelvinOffset: -5000,
@@ -321,7 +321,54 @@ void main() {
       );
       expect(clampedLow.kelvinOffset, -1000);
       expect(clampedLow.tintOffset, -2.5);
-      expect(clampedLow.evOffset, -3.0);
+      expect(clampedLow.evOffset, -4.0);
+    });
+
+    test('persists per-lens calibration offsets and loads legacy calibration cleanly', () async {
+      final tempDir = Directory.systemTemp.createTempSync('open_cine_meter_lens_');
+      addTearDown(() {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+
+      final storage = StorageService(channel: _StubPathChannel(tempDir.path));
+      final cal = CalibrationSettings(
+        lensOffsets: const <String, LensCalibrationOffset>{
+          'back:cam0/phys5': LensCalibrationOffset(
+            kelvinOffset: 150,
+            tintOffset: 0.4,
+            evOffset: 2.3,
+          ),
+          'front:cam1': LensCalibrationOffset(
+            kelvinOffset: -100,
+            tintOffset: 1.5,
+            evOffset: 0.8,
+          ),
+        },
+      );
+      await storage.saveCalibration(cal);
+
+      final reader = StorageService(channel: _StubPathChannel(tempDir.path));
+      final loaded = await reader.loadAll();
+      expect(loaded.calibration.lensOffsets, hasLength(2));
+      expect(
+        loaded.calibration.offsetForLens('back:cam0/phys5').evOffset,
+        closeTo(2.3, 0.001),
+      );
+      expect(
+        loaded.calibration.offsetForLens('front:cam1').tintOffset,
+        closeTo(1.5, 0.001),
+      );
+      expect(loaded.calibration.offsetForLens('back:cam0/phys6').hasOffset, isFalse);
+
+      // Legacy JSON without lensOffsets loads cleanly.
+      File('${tempDir.path}/calibration.json').writeAsStringSync(jsonEncode({
+        'kelvinOffset': 200,
+        'tintOffset': -0.2,
+        'evOffset': 1.1,
+      }));
+      final legacy = await StorageService(channel: _StubPathChannel(tempDir.path)).loadAll();
+      expect(legacy.calibration.lensOffsets, isEmpty);
+      expect(legacy.calibration.offsetForLens('back:cam0/phys5').evOffset, closeTo(1.1, 0.001));
     });
 
     test('round-trips ShotReading diagnostic fields and preserves legacy JSON compatibility', () async {

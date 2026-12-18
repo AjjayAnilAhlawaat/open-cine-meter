@@ -94,6 +94,7 @@ class FakeCameraMeterChannel extends CameraMeterChannel {
     double kelvin = 5400.0,
     double tintScale = 0.7,
     double ev100 = 11.4,
+    String? physicalCameraId,
   }) {
     streamController.add(
       RawTelemetryFrame(
@@ -110,6 +111,7 @@ class FakeCameraMeterChannel extends CameraMeterChannel {
         availableZoomPresets: presets,
         source: SensorSource.iosAvFoundation,
         timestampMs: 1700000000000,
+        physicalCameraId: physicalCameraId,
       ),
     );
   }
@@ -265,6 +267,77 @@ void main() {
       await controller.deleteShot(shot.id);
       expect(controller.history, isEmpty);
       expect(snapFile.existsSync(), isFalse);
+    });
+
+    test('isolates calibration per physical lens and computes Match Camera offsets', () async {
+      final channel = FakeCameraMeterChannel();
+      final controller = MeterController(
+        channel: channel,
+        storage: StorageService(),
+        simulator: SimulatorSensor(autoTick: false),
+      );
+      addTearDown(() async {
+        controller.dispose();
+        await channel.close();
+      });
+
+      await controller.initialize();
+      channel.emit(
+        kelvin: 4500.0,
+        tintScale: -0.5,
+        ev100: 6.2,
+        physicalCameraId: 'cam0/phys5',
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      expect(controller.activeLensKey, 'back:cam0/phys5');
+
+      // Reference camera: f/2.8, 1/60s, ISO 100 -> EV100 = log2(2.8^2 * 60) ~= 8.88
+      // Raw = 6.2 -> expected deltaEv = +2.7 EV; Kelvin target 5600 -> +1100 clamped to +1000
+      final saved = await controller.matchReferenceCamera(
+        refAperture: 2.8,
+        refShutterSeconds: 1.0 / 60.0,
+        refIso: 100,
+        refKelvin: 5600.0,
+      );
+      expect(saved.evOffset, closeTo(2.7, 0.05));
+      expect(saved.kelvinOffset, 1000);
+      expect(controller.displayedEv100, closeTo(8.9, 0.05));
+
+      // Switch to telephoto physical lens -> unaffected by phys5's offset.
+      channel.emit(
+        kelvin: 5200.0,
+        tintScale: 0.0,
+        ev100: 9.0,
+        physicalCameraId: 'cam0/phys6',
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.activeLensKey, 'back:cam0/phys6');
+      expect(controller.activeLensOffset.hasOffset, isFalse);
+      expect(controller.displayedEv100, closeTo(9.0, 0.05));
+
+      // Switch to front lens -> unaffected and distinct key.
+      await controller.flipCamera();
+      channel.emit(
+        kelvin: 5000.0,
+        tintScale: -1.5,
+        ev100: 5.0,
+        physicalCameraId: 'cam1',
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.activeLensKey, 'front:cam1');
+      expect(controller.activeLensOffset.hasOffset, isFalse);
+
+      // Flip back to rear phys5 -> original offset restores automatically.
+      await controller.flipCamera();
+      channel.emit(
+        kelvin: 4500.0,
+        tintScale: -0.5,
+        ev100: 6.2,
+        physicalCameraId: 'cam0/phys5',
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.activeLensOffset.evOffset, closeTo(2.7, 0.05));
     });
   });
 }

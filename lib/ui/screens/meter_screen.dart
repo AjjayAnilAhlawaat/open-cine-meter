@@ -190,6 +190,7 @@ class _MeterScreenState extends State<MeterScreen>
                         key: const Key('settings_button'),
                         semanticLabel: 'Calibration and settings',
                         icon: Icons.settings_outlined,
+                        showBadge: ctrl.activeLensOffset.hasOffset,
                         onTap: () => showCalibrationSheet(context, ctrl),
                       ),
                     ],
@@ -387,11 +388,13 @@ class _HeaderIconButton extends StatelessWidget {
     required this.semanticLabel,
     required this.icon,
     required this.onTap,
+    this.showBadge = false,
   });
 
   final String semanticLabel;
   final IconData icon;
   final VoidCallback onTap;
+  final bool showBadge;
 
   @override
   Widget build(BuildContext context) {
@@ -405,10 +408,28 @@ class _HeaderIconButton extends StatelessWidget {
           width: CineSpacing.minTapTarget,
           height: CineSpacing.minTapTarget,
           child: Center(
-            child: Icon(
-              icon,
-              size: 24,
-              color: CineColors.textPrimary,
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Icon(
+                  icon,
+                  size: 24,
+                  color: CineColors.textPrimary,
+                ),
+                if (showBadge)
+                  Positioned(
+                    right: -2,
+                    top: -2,
+                    child: Container(
+                      width: 7,
+                      height: 7,
+                      decoration: const BoxDecoration(
+                        color: CineColors.holdAccent,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                  ),
+              ],
             ),
           ),
         ),
